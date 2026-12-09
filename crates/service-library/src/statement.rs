@@ -18,21 +18,23 @@
 //! - An answer whose `instance_ref` is not the one of the request. A node that does not
 //!   know the field gives an empty one: that is [`StatementError::NoDescendants`].
 //! - An answer whose `from_seq` or `to_seq` is not the one of the request.
-//! - A signature that is empty, not in canonical form, or not from the node of the
-//!   connection.
+//! - A statement that is not in a `Signed` of the node of the connection that verifies
+//!   (`nodo:src/identity/statement_signature.py`: `open_statement`).
 //! - A chain that is broken, a head that does not match, or a head that does not agree
 //!   with a head that the caller kept.
 
+use std::collections::BTreeMap;
+
 use celaut_proto::celaut::{
-    Amount, BalanceMovement, BalanceStatement, BalanceStatementRequest, Peer,
+    Amount, BalanceMovement, BalanceStatement, BalanceStatementRequest, Descriptor, Hash, Peer,
+    Policy, Signed,
 };
-use ring::signature::{UnparsedPublicKey, ED25519};
+use prost::Message;
 
 use crate::error::Error as WireError;
 use crate::receipt::{blake2b_256_hex, normalize_key};
+use crate::schema::Schema;
 
-/// The text that the node signs, before the peer id and the digest.
-pub const SIGNATURE_PREFIX: &str = "celaut-balance-statement:";
 /// The prefix of the hash of a movement.
 pub const MOVEMENT_PREFIX: &str = "celaut-balance-movement:";
 /// The prefix of the genesis hash of an account.
@@ -70,11 +72,6 @@ fn is_lower_hex(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// The lowercase hex of the UTF-8 of `text`.
-fn hex_text(text: &str) -> String {
-    hex::encode(text.as_bytes())
-}
-
 // ─── The hashes ───────────────────────────────────────────────────────────
 
 /// The `instance_ref` of an instance token (`ledger.instance_ref`).
@@ -87,90 +84,93 @@ pub fn account_ref(account: &str) -> String {
     blake2b_256_hex(format!("{ACCOUNT_PREFIX}{account}").as_bytes())
 }
 
-/// The hash that the first movement of an account hangs from (`ledger.genesis_hash`).
+/// The hash that the first movement of an account hangs from (`ledger.genesis_hash_of_ref`).
 pub fn genesis_hash(account_ref: &str) -> String {
     blake2b_256_hex(format!("{GENESIS_PREFIX}{account_ref}").as_bytes())
+}
+
+/// The lowercase hex of the value of a `Hash`; empty when it is absent (`ledger.hex_of`).
+pub fn hex_of(hash: &Option<Hash>) -> String {
+    hash.as_ref()
+        .map(|h| hex::encode(&h.value))
+        .unwrap_or_default()
+}
+
+/// `hex` (the lowercase hex of a blake2b-256 digest) as a `Hash` (`ledger.to_hash`): its type
+/// is the digest of the empty input. `None` for an empty or a bad `hex`.
+pub fn to_hash(hex: &str) -> Option<Hash> {
+    let value = hex::decode(hex).ok().filter(|v| !v.is_empty())?;
+    Some(Hash {
+        r#type: hex::decode(blake2b_256_hex(b"")).unwrap_or_default(),
+        value,
+    })
 }
 
 fn amount_text(amount: &Option<Amount>) -> &str {
     amount.as_ref().map_or("", |a| a.n.as_str())
 }
 
-/// The hash of a movement, from its fields (`ledger.movement_hash`).
+/// The hash of a movement (`ledger.message_hash`): blake2b-256 of `celaut-balance-movement:`
+/// and the canonical encoding of the movement, with its `prev_hash`.
+///
+/// nodo hashes the encoding of the movement that it parsed, with the fields that it does not
+/// know; prost drops them. So a movement read from bytes is hashed here only if it holds no
+/// such field ([`crate::signing::decode_exact`]): [`verify`] refuses a statement with one
+/// ([`exact_movements`]).
 pub fn movement_hash(m: &BalanceMovement) -> String {
-    let text = format!(
-        "{MOVEMENT_PREFIX}{}|{}~{}~{}~{}~{}~{}~{}",
-        m.prev_hash,
-        m.seq,
-        m.ts,
-        hex_text(amount_text(&m.amount)),
-        hex_text(amount_text(&m.balance_after)),
-        hex_text(&m.kind),
-        m.instance_ref,
-        hex_text(&m.detail),
-    );
-    blake2b_256_hex(text.as_bytes())
+    let mut data = MOVEMENT_PREFIX.as_bytes().to_vec();
+    data.extend(m.encode_to_vec());
+    blake2b_256_hex(&data)
 }
 
-/// The digest of a statement: every field but the signature (`statement_digest` of nodo,
-/// `src/identity/statement_signature.py`). The parts are in the order of the numbers of
-/// the fields in `celaut.proto`, joined by `|`: `ts`, `relayed` (1 or 0), `account_ref`,
-/// `hex(service_id)`, `hex(instance_ref)`, `from_seq`, `to_seq`, the hash of each movement
-/// joined by `/`, `hex(balance.n)`, `head_seq`, `head_hash`, `oldest_seq` and
-/// `retention_days`. A part with no value is empty and keeps its place.
-pub fn statement_digest(s: &BalanceStatement) -> String {
-    let hashes: Vec<String> = s.movements.iter().map(movement_hash).collect();
-    let text = [
-        s.ts.to_string(),
-        if s.relayed { "1" } else { "0" }.to_string(),
-        s.account_ref.clone(),
-        hex_text(&s.service_id),
-        hex_text(&s.instance_ref),
-        s.from_seq.to_string(),
-        s.to_seq.to_string(),
-        hashes.join("/"),
-        hex_text(amount_text(&s.balance)),
-        s.head_seq.to_string(),
-        s.head_hash.clone(),
-        s.oldest_seq.to_string(),
-        s.retention_days.to_string(),
-    ]
-    .join("|");
-    blake2b_256_hex(text.as_bytes())
+/// The movements of a `BalanceStatement` (field 8) as the bytes that came, one per movement.
+/// A message field and a bytes field have the same wire form, so prost reads them as given.
+#[derive(Clone, PartialEq, Message)]
+struct RawMovements {
+    #[prost(bytes = "vec", repeated, tag = "8")]
+    movements: Vec<Vec<u8>>,
 }
 
-/// The text that a node signs for a statement (`statement_payload`).
-pub fn signed_text(peer_id: &str, digest: &str) -> String {
-    format!("{SIGNATURE_PREFIX}{peer_id}|{digest}")
+/// Every movement of the statement in `signed`, read from its exact bytes
+/// ([`crate::signing::decode_exact`]). A movement whose bytes hold fields that this library
+/// does not know is refused: nodo would hash those fields ([`movement_hash`]), so a hash
+/// here would be another one, and the chain would read as broken for a wrong reason.
+pub fn exact_movements(signed: &Signed) -> Result<Vec<BalanceMovement>, StatementError> {
+    let content = celaut_proto::celaut::signed::Body::decode(signed.body.as_slice())
+        .map(|body| body.content)
+        .or_else(|_| invalid("the answer is not a Signed BalanceStatement"))?;
+    let raw = RawMovements::decode(content.as_slice())
+        .or_else(|_| invalid("the answer is not a Signed BalanceStatement"))?;
+    raw.movements
+        .iter()
+        .enumerate()
+        .map(|(i, bytes)| {
+            crate::signing::decode_exact::<BalanceMovement>(bytes)
+                .or_else(|e| invalid(format!("movement {i}: {e}")))
+        })
+        .collect()
 }
 
-/// Whether `peer_id` signed exactly this statement (`verify`). `peer_id` must be 64
-/// lowercase hex digits, and the signature 128. An empty signature is never valid.
-pub fn signature_verifies(s: &BalanceStatement, peer_id: &str) -> bool {
-    if normalize_key(peer_id).as_deref() != Some(peer_id)
-        || s.signature.len() != 128
-        || !is_lower_hex(&s.signature)
-    {
-        return false;
-    }
-    let (Ok(key), Ok(signature)) = (hex::decode(peer_id), hex::decode(&s.signature)) else {
-        return false;
-    };
-    let text = signed_text(peer_id, &statement_digest(s));
-    UnparsedPublicKey::new(&ED25519, key)
-        .verify(text.as_bytes(), &signature)
-        .is_ok()
+/// The `BalanceStatement` in `signed`, if `peer_id` signed it, else `None`
+/// (`statement_signature.open_statement`).
+pub fn open_statement(signed: &Signed, peer_id: &str) -> Option<BalanceStatement> {
+    let (opened, statement) = crate::signing::open_content::<BalanceStatement>(signed)?;
+    (normalize_key(peer_id).as_deref() == Some(opened.signer.as_str())).then_some(statement)
 }
 
-/// Sign `s` with the Ed25519 key of this `seed`, as a node does, and give the peer id of
+/// Whether `peer_id` signed exactly this statement (`statement_signature.verify`).
+pub fn signature_verifies(signed: &Signed, peer_id: &str) -> bool {
+    open_statement(signed, peer_id).is_some()
+}
+
+/// `s` in a `Signed` by the Ed25519 key of this `seed`, as a node does, and the peer id of
 /// the key. A service never signs a statement: this is for tests and tools.
-pub fn sign_with_seed(s: &mut BalanceStatement, seed: &[u8; 32]) -> Result<String, String> {
-    let pair =
-        ring::signature::Ed25519KeyPair::from_seed_unchecked(seed).map_err(|e| e.to_string())?;
-    let peer_id = hex::encode(ring::signature::KeyPair::public_key(&pair).as_ref());
-    let text = signed_text(&peer_id, &statement_digest(s));
-    s.signature = hex::encode(pair.sign(text.as_bytes()).as_ref());
-    Ok(peer_id)
+pub fn sign_with_seed(s: &BalanceStatement, seed: &[u8; 32]) -> Result<(String, Signed), String> {
+    let peer_id = crate::signing::sign(seed, "")?.0;
+    Ok((
+        peer_id,
+        crate::signing::seal(seed, BalanceStatement::TYPE, s.encode_to_vec())?,
+    ))
 }
 
 // ─── The request and its cost ─────────────────────────────────────────────
@@ -185,10 +185,16 @@ pub struct Rates {
     pub row_mu: u128,
 }
 
-/// One rate that the `Peer` advertises in `rates`, in MU. `None` if it advertises
-/// it not at all, or not as a decimal integer: then the cost is not known.
-pub fn peer_rate(peer: &Peer, key: &str) -> Option<u128> {
-    let entry = peer.rates.iter().find(|e| e.key == key)?;
+/// One rate that the `Peer` advertises in `rates`, in MU, by the `formal` of its descriptor
+/// (nodo `src/utils/rates.py`: `rates_by_name`: the last rate with the formal, no scope and
+/// no target). `None` if it advertises it not at all, or not as a decimal integer: then the
+/// cost is not known.
+pub fn peer_rate(peer: &Peer, formal: &str) -> Option<u128> {
+    let entry = peer.rates.iter().rev().find(|r| {
+        r.descriptor.as_ref().map(|d| d.formal.as_slice()) == Some(formal.as_bytes())
+            && r.scope.is_empty()
+            && r.target.is_empty()
+    })?;
     let n = &entry.value.as_ref()?.n;
     if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -202,8 +208,8 @@ impl Rates {
     /// the cost and must not read.
     pub fn from_peer(peer: &Peer) -> Option<Rates> {
         Some(Rates {
-            query_mu: peer_rate(peer, "statement_query_mu")?,
-            row_mu: peer_rate(peer, "statement_row_mu")?,
+            query_mu: peer_rate(peer, crate::descriptors::STATEMENT_QUERY_RATE)?,
+            row_mu: peer_rate(peer, crate::descriptors::STATEMENT_ROW_RATE)?,
         })
     }
 
@@ -267,14 +273,16 @@ impl StatementRequest {
         Ok(())
     }
 
-    /// The message to send.
+    /// The message to send. The hop budget is the setting `remaining-hops` (nodo
+    /// `src/utils/policies.py`: `hops_policy`), and `instance_ref` a `Hash`
+    /// (`ledger.instance_ref_hash`).
     pub fn to_proto(&self) -> BalanceStatementRequest {
         BalanceStatementRequest {
             token: self.token.clone(),
             from_seq: self.from_seq,
             to_seq: self.to_seq,
-            instance_ref: self.instance_ref.clone(),
-            remaining_hops: Some(self.remaining_hops),
+            instance_ref: to_hash(&self.instance_ref),
+            policies: vec![remaining_hops(self.remaining_hops)],
         }
     }
 
@@ -295,6 +303,20 @@ impl StatementRequest {
     pub fn max_mu_needed(&self, rates: &Rates) -> u128 {
         let reads = u128::from(self.remaining_hops.saturating_sub(1).max(1));
         reads.saturating_mul(rates.price(self.most_rows()))
+    }
+}
+
+/// The setting `remaining-hops` with the value `hops` (nodo `src/utils/policies.py`:
+/// `hops_policy`, `make(REMAINING_HOPS, str(int(hops)).encode())`). Only the formal names
+/// the setting.
+pub fn remaining_hops(hops: u32) -> Policy {
+    Policy {
+        descriptor: Some(Descriptor {
+            tags: vec!["remaining-hops".to_string(), "hops".to_string()],
+            prose: String::new(),
+            formal: crate::descriptors::REMAINING_HOPS.as_bytes().to_vec(),
+        }),
+        value: hops.to_string().into_bytes(),
     }
 }
 
@@ -394,7 +416,7 @@ pub enum Kind {
 pub struct Movement {
     pub seq: u64,
     /// When the node wrote it, in unix seconds, on the clock of the node.
-    pub ts: i64,
+    pub ts: u64,
     /// The change of the balance, in MU. A charge is negative.
     pub amount: i128,
     /// The balance after the movement, in MU.
@@ -402,8 +424,10 @@ pub struct Movement {
     pub kind: Kind,
     /// The instance that the movement concerns, as an `instance_ref`. Empty if none.
     pub instance_ref: String,
-    /// The detail, as the node wrote it. Empty if none.
+    /// The value of the kind, as the node wrote it: lines `key=value` (nodo `ledger.py`:
+    /// `kind_value`). Empty if none.
     pub detail: String,
+    /// The hash that it hangs from, as lowercase hex.
     pub prev_hash: String,
     /// The hash of this movement.
     pub hash: String,
@@ -452,59 +476,67 @@ fn parse_amount(what: &str, amount: &Option<Amount>) -> Result<i128, StatementEr
     Ok(value)
 }
 
-/// The string value of a key of a detail object. A value of another type is an error.
-fn detail_text(
-    object: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-) -> Result<Option<String>, StatementError> {
-    match object.get(key) {
-        None => Ok(None),
-        Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
-        Some(_) => invalid(format!("detail {key} is not a text")),
+/// The integer of a text under the one rule of nodo (`src/utils/integer_text.py`:
+/// `integer_of`, unsigned): `0`, or digits with no leading zero. `None` for anything else.
+fn integer_of(text: &str) -> Option<u128> {
+    let canonical = text == "0"
+        || (!text.starts_with('0') && !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()));
+    if canonical {
+        text.parse().ok()
+    } else {
+        None
     }
 }
 
-fn detail_object(
-    seq: u64,
-    detail: &str,
-) -> Result<serde_json::Map<String, serde_json::Value>, StatementError> {
-    if detail.is_empty() {
-        return Ok(serde_json::Map::new());
-    }
-    match serde_json::from_str(detail) {
-        Ok(serde_json::Value::Object(object)) => Ok(object),
-        _ => invalid(format!("the detail of movement {seq} is not a JSON object")),
-    }
+/// The keys of the value of a kind (`ledger.parse_kind_value`): a line with no `=` is left
+/// out, and the last line of a key wins.
+fn parse_kind_value(value: &[u8]) -> BTreeMap<String, String> {
+    String::from_utf8_lossy(value)
+        .split('\n')
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
+/// The stem of the file of `balance_movements/` whose formal is the formal of `kind`
+/// (`ledger._stems_by_formal`). `None` for a formal that this code does not know.
+fn stem_of(kind: &Option<Policy>) -> Option<&'static str> {
+    let formal = kind.as_ref()?.descriptor.as_ref()?.formal.as_slice();
+    crate::descriptors::MOVEMENT_KINDS
+        .iter()
+        .find(|(_, f)| f.as_bytes() == formal)
+        .map(|(stem, _)| *stem)
+}
+
+/// The kind of a movement (`ledger.kind_of`), with the checks of the kinds that move
+/// nothing. `hibernate` and `wake` are a `resource_change` with an `action`.
 fn parse_kind(m: &BalanceMovement, amount: i128) -> Result<Kind, StatementError> {
-    Ok(match m.kind.as_str() {
-        "deposit" => Kind::Deposit,
-        "credit" => Kind::Credit,
-        "debit" => Kind::Debit,
-        "start" => Kind::Start,
-        "build" => Kind::Build,
-        "maintenance" => Kind::Maintenance,
-        "child_start" => Kind::ChildStart,
-        KIND_CHILD_BOUND => {
+    let detail = parse_kind_value(m.kind.as_ref().map_or(&[][..], |k| k.value.as_slice()));
+    let instance_ref = hex_of(&m.instance_ref);
+    Ok(match stem_of(&m.kind) {
+        Some("deposit") => Kind::Deposit,
+        Some("credit") => Kind::Credit,
+        Some("debit") => Kind::Debit,
+        Some("start") => Kind::Start,
+        Some("build") => Kind::Build,
+        Some("maintenance") => Kind::Maintenance,
+        Some("child-start") => Kind::ChildStart,
+        Some("child-bound") => {
             if amount != 0 {
                 return invalid(format!("child_bound {} moves MU", m.seq));
             }
-            if !is_digest(&m.instance_ref) {
+            if !is_digest(&instance_ref) {
                 return invalid(format!("child_bound {} has no instance_ref", m.seq));
             }
-            let detail = detail_object(m.seq, &m.detail)?;
-            let starts_seq = match detail_text(&detail, "starts_seq")? {
+            let starts_seq = match detail.get("starts_seq") {
                 None => None,
-                Some(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => {
-                    match t.parse() {
-                        Ok(n) => Some(n),
-                        Err(_) => return invalid("starts_seq is too large"),
-                    }
-                }
-                Some(_) => return invalid("starts_seq is not a decimal number"),
+                Some(t) => match integer_of(t).map(u64::try_from) {
+                    Some(Ok(n)) => Some(n),
+                    Some(Err(_)) => return invalid("starts_seq is too large"),
+                    None => return invalid("starts_seq is not a decimal number"),
+                },
             };
-            let service_id = detail_text(&detail, "service_id")?;
+            let service_id = detail.get("service_id").cloned();
             if service_id.as_deref().is_some_and(|s| !is_lower_hex(s)) {
                 return invalid(format!("service_id of child_bound {} is not hex", m.seq));
             }
@@ -513,34 +545,31 @@ fn parse_kind(m: &BalanceMovement, amount: i128) -> Result<Kind, StatementError>
                 service_id,
             })
         }
-        "top_up" => Kind::TopUp,
-        "withdrawal" => Kind::Withdrawal,
-        "refund" => Kind::Refund,
-        "tunnel" => Kind::Tunnel,
-        "resource_change" => Kind::ResourceChange,
-        KIND_STOP => {
+        Some("top-up") => Kind::TopUp,
+        Some("withdrawal") => Kind::Withdrawal,
+        Some("refund") => Kind::Refund,
+        Some("tunnel") => Kind::Tunnel,
+        Some("resource-change") | Some("hibernate") | Some("wake") => Kind::ResourceChange,
+        Some("stop") => {
             if amount != 0 {
                 return invalid(format!("stop {} moves MU", m.seq));
             }
-            let detail = detail_object(m.seq, &m.detail)?;
-            let leftover = match detail_text(&detail, "leftover")? {
+            let leftover = match detail.get("leftover") {
                 None => 0,
-                Some(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => {
-                    match t.parse() {
-                        Ok(n) => n,
-                        Err(_) => return invalid("leftover is too large"),
-                    }
-                }
-                Some(_) => return invalid("leftover is not a decimal number"),
+                Some(t) => match integer_of(t) {
+                    Some(n) => n,
+                    None => return invalid("leftover is not a decimal number"),
+                },
             };
             Kind::Stop(Stop {
-                reason: detail_text(&detail, "reason")?.unwrap_or_default(),
+                reason: detail.get("reason").cloned().unwrap_or_default(),
                 leftover,
-                tick: detail_text(&detail, "tick")?,
+                tick: detail.get("tick").cloned(),
             })
         }
-        "statement_query" => Kind::StatementQuery,
-        other => Kind::Unknown(other.to_string()),
+        Some("statement-query") => Kind::StatementQuery,
+        // A formal that this code does not know reads as "" (`ledger.kind_of`).
+        _ => Kind::Unknown(String::new()),
     })
 }
 
@@ -559,6 +588,8 @@ pub struct KeptHead {
 pub struct VerifiedStatement {
     /// The statement as the node gave it.
     pub statement: BalanceStatement,
+    /// The `Signed` of the statement, as the node gave it: the evidence of a fault.
+    pub signed: Signed,
     /// The node that signed it. It is the node of the connection.
     pub peer_id: String,
     /// The movements, typed.
@@ -618,13 +649,18 @@ impl VerifiedStatement {
 pub fn verify(
     request: &StatementRequest,
     peer_id: &str,
-    answer: BalanceStatement,
+    signed: &Signed,
     kept: Option<&KeptHead>,
     now: i64,
 ) -> Result<VerifiedStatement, StatementError> {
+    // The content is read before its signature is checked, to keep the order of the checks.
+    let Some(answer) = crate::signing::content::<BalanceStatement>(signed) else {
+        return invalid("the answer is not a Signed BalanceStatement");
+    };
+    let answer_instance_ref = hex_of(&answer.instance_ref);
     // A node that ignores instance_ref answers with its own account and no instance_ref.
-    if answer.instance_ref != request.instance_ref {
-        if !request.instance_ref.is_empty() && answer.instance_ref.is_empty() {
+    if answer_instance_ref != request.instance_ref {
+        if !request.instance_ref.is_empty() && answer_instance_ref.is_empty() {
             return Err(StatementError::NoDescendants);
         }
         return invalid("the instance_ref of the answer is not the one of the request");
@@ -632,30 +668,30 @@ pub fn verify(
     if answer.from_seq != request.from_seq || answer.to_seq != request.to_seq {
         return invalid("the range of the answer is not the range of the request");
     }
+    let answer_account = hex_of(&answer.account_ref);
     if request.instance_ref.is_empty()
         && !request.token.is_empty()
-        && answer.account_ref != account_ref(&request.token)
+        && answer_account != account_ref(&request.token)
     {
         return invalid("the account of the answer is not the account that was asked for");
     }
-    if answer.signature.is_empty() {
+    if signed.signature.is_empty() {
         return invalid("the statement has no signature");
     }
-    if !signature_verifies(&answer, peer_id) {
+    if !signature_verifies(signed, peer_id) {
         return invalid("the signature is not valid for the node of the connection");
     }
-    if !is_digest(&answer.account_ref) {
+    if !is_digest(&answer_account) {
         return invalid("account_ref is not 64 lowercase hex digits");
     }
-    if !answer.service_id.is_empty() && !is_lower_hex(&answer.service_id) {
-        return invalid("service_id is not lowercase hex");
-    }
-    if answer.ts.abs_diff(now) > CLOCK_SKEW_SECONDS {
+    if (i128::from(answer.ts) - i128::from(now)).unsigned_abs() > u128::from(CLOCK_SKEW_SECONDS) {
         return invalid(format!(
             "the statement is dated {}, and the time of this service is {now}",
             answer.ts
         ));
     }
+    // The hash of a movement covers its exact encoding: one with unknown fields is refused.
+    exact_movements(signed)?;
     let balance = parse_amount("the balance", &answer.balance)?;
     let movements = check_chain(request, &answer)?;
     check_head(&answer, &movements, balance, kept)?;
@@ -674,15 +710,16 @@ pub fn verify(
         peer_id: peer_id.to_string(),
         balance,
         relayed: answer.relayed,
-        service_id: answer.service_id.clone(),
+        service_id: hex_of(&answer.service_id),
         head: KeptHead {
             seq: answer.head_seq,
-            hash: answer.head_hash.clone(),
+            hash: hex_of(&answer.head_hash),
         },
         next_from_seq,
         gap,
         movements,
         statement: answer,
+        signed: signed.clone(),
     })
 }
 
@@ -705,7 +742,9 @@ fn check_chain(
     for m in &s.movements {
         let amount = parse_amount("an amount", &m.amount)?;
         let balance_after = parse_amount("a balance_after", &m.balance_after)?;
-        if !m.instance_ref.is_empty() && !is_digest(&m.instance_ref) {
+        let instance_ref = hex_of(&m.instance_ref);
+        let prev_hash = hex_of(&m.prev_hash);
+        if !instance_ref.is_empty() && !is_digest(&instance_ref) {
             return invalid(format!(
                 "the instance_ref of movement {} is not a hash",
                 m.seq
@@ -720,7 +759,7 @@ fn check_chain(
                 if amount != balance_after {
                     return invalid("the first movement does not start from 0");
                 }
-                Some(genesis_hash(&s.account_ref))
+                Some(genesis_hash(&hex_of(&s.account_ref)))
             }
             None => None,
             Some(before) => {
@@ -737,13 +776,13 @@ fn check_chain(
             }
         };
         if let Some(expected) = expected_prev {
-            if m.prev_hash != expected {
+            if prev_hash != expected {
                 return invalid(format!(
                     "movement {} does not hang from the one before",
                     m.seq
                 ));
             }
-        } else if !is_digest(&m.prev_hash) {
+        } else if !is_digest(&prev_hash) {
             return invalid(format!("prev_hash of movement {} is not a hash", m.seq));
         }
         out.push(Movement {
@@ -752,9 +791,12 @@ fn check_chain(
             amount,
             balance_after,
             kind,
-            instance_ref: m.instance_ref.clone(),
-            detail: m.detail.clone(),
-            prev_hash: m.prev_hash.clone(),
+            instance_ref,
+            detail: String::from_utf8_lossy(
+                m.kind.as_ref().map_or(&[][..], |k| k.value.as_slice()),
+            )
+            .into_owned(),
+            prev_hash,
             hash: movement_hash(m),
         });
     }
@@ -787,12 +829,13 @@ fn check_head(
     balance: i128,
     kept: Option<&KeptHead>,
 ) -> Result<(), StatementError> {
+    let head_hash = hex_of(&s.head_hash);
     match movements.last() {
         Some(last) if last.seq > s.head_seq => {
             return invalid("a movement is after the head");
         }
         Some(last) if last.seq == s.head_seq => {
-            if last.hash != s.head_hash {
+            if last.hash != head_hash {
                 return invalid("head_hash is not the hash of the last movement");
             }
             if last.balance_after != balance {
@@ -803,10 +846,10 @@ fn check_head(
         Some(_) => {}
         None => {
             if s.head_seq == 0 {
-                if s.head_hash != genesis_hash(&s.account_ref) {
+                if head_hash != genesis_hash(&hex_of(&s.account_ref)) {
                     return invalid("head_hash is not the genesis hash of an empty account");
                 }
-            } else if !is_digest(&s.head_hash) {
+            } else if !is_digest(&head_hash) {
                 return invalid("head_hash is not a hash");
             }
             // A range that the head covers must hold movements.
@@ -819,7 +862,7 @@ fn check_head(
             }
         }
     }
-    if s.head_seq != 0 && !is_digest(&s.head_hash) {
+    if s.head_seq != 0 && !is_digest(&head_hash) {
         return invalid("head_hash is not a hash");
     }
     if let Some(kept) = kept {
@@ -844,7 +887,7 @@ fn check_kept(
             s.head_seq, kept.seq
         ));
     }
-    if s.head_seq == kept.seq && s.head_hash != kept.hash {
+    if s.head_seq == kept.seq && hex_of(&s.head_hash) != kept.hash {
         return invalid(format!("head {} has another hash", kept.seq));
     }
     for m in movements {
@@ -882,8 +925,20 @@ mod kind_tests {
             "resource_change",
             "statement_query",
         ] {
+            let stem = word.replace('_', "-");
+            let formal = crate::descriptors::MOVEMENT_KINDS
+                .iter()
+                .find(|(s, _)| *s == stem)
+                .unwrap()
+                .1;
             let movement = BalanceMovement {
-                kind: word.to_string(),
+                kind: Some(Policy {
+                    descriptor: Some(Descriptor {
+                        formal: formal.as_bytes().to_vec(),
+                        ..Default::default()
+                    }),
+                    value: Vec::new(),
+                }),
                 ..Default::default()
             };
             let kind = parse_kind(&movement, 0).unwrap();

@@ -47,11 +47,7 @@ impl NodeConfig {
         let uri = grpc_uri(gateway)?;
         Ok(NodeConfig {
             gateway: uri,
-            mem_limit: file
-                .initial_sysresources
-                .as_ref()
-                .and_then(|s| s.mem_limit)
-                .unwrap_or(0),
+            mem_limit: crate::resources::memory_of(&file.initial_resources).unwrap_or(0),
             file,
         })
     }
@@ -78,9 +74,9 @@ pub fn grpc_uri(instance: &Instance) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use celaut_proto::celaut::instance::{Uri, UriSlot};
+    use celaut_proto::celaut::instance::UriSlot;
     use celaut_proto::celaut::service::{api::Slot, Api};
-    use celaut_proto::celaut::Sysresources;
+    use celaut_proto::celaut::Uri;
 
     fn gateway() -> Instance {
         Instance {
@@ -96,6 +92,7 @@ mod tests {
                 uri: vec![Uri {
                     ip: "10.0.0.1".into(),
                     port: 5000,
+                    ..Default::default()
                 }],
             }],
         }
@@ -105,10 +102,7 @@ mod tests {
     fn the_gateway_and_the_memory_come_from_the_file() {
         let file = ConfigurationFile {
             gateway: Some(gateway()),
-            initial_sysresources: Some(Sysresources {
-                mem_limit: Some(1 << 20),
-                ..Default::default()
-            }),
+            initial_resources: vec![crate::resources::memory_quantity(1 << 20)],
             ..Default::default()
         };
         let config = NodeConfig::from_bytes(&file.encode_to_vec()).unwrap();

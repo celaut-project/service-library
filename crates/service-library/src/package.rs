@@ -1,8 +1,9 @@
 //! A service as a `.bee` file, to start it on a node that does not have it.
 //!
 //! `nodo export` writes the Metadata at index 1 and the Service at index 2; the answer of
-//! `GetService` has the hashes at 4, the Metadata at 5 and the Service at 6, which are the
-//! indices of `StartService`. [`read`] gives the Buffers of a file for `StartService`, one
+//! `GetService` has the hash at 4 and the Service at 5, which are the indices of
+//! `StartService` (nodo `protos/gateway_bee.py`: `StartService_input_indices`). The
+//! Metadata is local to a node (`registry.Metadata`) and is not sent. [`read`] gives the Buffers of a file for `StartService`, one
 //! record at a time and never the whole file in memory: a service can be large.
 
 use std::fs::File;
@@ -11,9 +12,23 @@ use std::path::{Path, PathBuf};
 
 use bee_rpc::bee_file::read_bee;
 use bee_rpc::buffer::Buffer;
-use celaut_proto::celaut::metadata::hash_tag::Hash;
-use celaut_proto::celaut::Metadata;
+use celaut_proto::celaut::Hash;
 use prost::Message;
+
+/// The part of `registry.Metadata` (nodo `protos/registry.proto`) that names the service:
+/// `hashtag.hash`. The file is local to nodo and not in the contract, so it is not generated.
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct Metadata {
+    #[prost(message, optional, tag = "1")]
+    pub(crate) hashtag: Option<HashTag>,
+}
+
+/// `registry.Metadata.HashTag`, with only its hashes.
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct HashTag {
+    #[prost(message, repeated, tag = "1")]
+    pub(crate) hash: Vec<Hash>,
+}
 
 use crate::gateway::SHA3_256_TYPE;
 use crate::Error;
@@ -24,23 +39,24 @@ const MAX_HEAD_PART: usize = 16 * 1024 * 1024;
 /// The indices of the parts of a `.bee` file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
-    /// The indices of `StartService` and of `GetService`: 4 hashes, 5 Metadata, 6 Service.
+    /// The indices of `StartService` and of `GetService`: 4 hash, 5 Service.
     Gateway,
     /// The indices of `nodo export`: 1 Metadata, 2 Service.
     NodoExport,
 }
 
 impl Layout {
-    fn metadata_index(self) -> i32 {
+    /// The index of the Metadata, if the layout has one.
+    fn metadata_index(self) -> Option<i32> {
         match self {
-            Layout::Gateway => 5,
-            Layout::NodoExport => 1,
+            Layout::Gateway => None,
+            Layout::NodoExport => Some(1),
         }
     }
 
     fn service_index(self) -> i32 {
         match self {
-            Layout::Gateway => 6,
+            Layout::Gateway => 5,
             Layout::NodoExport => 2,
         }
     }
@@ -48,8 +64,7 @@ impl Layout {
     /// The index that a node expects for a part that has `index` in a file of this layout.
     fn for_node(self, index: i32) -> i32 {
         match (self, index) {
-            (Layout::NodoExport, 1) => 5,
-            (Layout::NodoExport, 2) => 6,
+            (Layout::NodoExport, 2) => 5,
             (_, other) => other,
         }
     }
@@ -127,7 +142,7 @@ pub fn inspect(path: &Path) -> Result<PackageInfo, Error> {
         }
         if buffer.separator == Some(true) {
             if let (Some((index, data)), Some(l)) = (open.take(), layout) {
-                if index == l.metadata_index() {
+                if Some(index) == l.metadata_index() {
                     let metadata = Metadata::decode(data.as_slice())
                         .map_err(|e| invalid(format!("the Metadata: {e}")))?;
                     let found = metadata
@@ -214,11 +229,8 @@ pub fn read_package(
         Some(source) => {
             tokio::task::spawn_blocking(move || {
                 let store = bee_rpc::store::Store::new(&source.block_dir);
-                let parts = source
-                    .metadata
-                    .iter()
-                    .map(|p| (5, p))
-                    .chain(std::iter::once((6, &source.service)));
+                // The Metadata is not sent: `StartService` has no index for it.
+                let parts = std::iter::once((5, &source.service));
                 for (index, object) in parts {
                     let buffers = match store.read_message(index, object) {
                         Ok(buffers) => buffers,
@@ -307,7 +319,19 @@ pub fn read(
                 return;
             }
         };
+        // In the part of the Metadata, up to its separator: it is not sent.
+        let mut skipping = false;
         for item in read_bee(BufReader::new(file)) {
+            if let Ok(buffer) = &item {
+                let head = buffer.head.as_ref().map(|h| h.index);
+                if head.is_some() && head == layout.metadata_index() {
+                    skipping = true;
+                }
+                if skipping {
+                    skipping = buffer.separator != Some(true);
+                    continue;
+                }
+            }
             let item = item.map(|mut buffer| {
                 if let Some(head) = buffer.head.as_mut() {
                     head.index = layout.for_node(head.index);
@@ -328,7 +352,6 @@ mod tests {
     use super::*;
     use bee_rpc::bee_file::write_bee;
     use bee_rpc::frame::{serialize_part, Part};
-    use celaut_proto::celaut::metadata::HashTag;
     use tokio_stream::StreamExt;
 
     fn metadata_bytes(id: [u8; 32]) -> Vec<u8> {
@@ -338,9 +361,7 @@ mod tests {
                     r#type: SHA3_256_TYPE.to_vec(),
                     value: id.to_vec(),
                 }],
-                ..Default::default()
             }),
-            ..Default::default()
         }
         .encode_to_vec()
     }
@@ -348,8 +369,17 @@ mod tests {
     fn file(name: &str, metadata_index: i32, service_index: i32) -> PathBuf {
         let path =
             std::env::temp_dir().join(format!("service-library-{}-{name}.bee", std::process::id()));
-        let mut buffers =
-            serialize_part(&Part::new(metadata_index, metadata_bytes([5; 32]))).collect::<Vec<_>>();
+        // The head of a file of the gateway is the hash itself, at 4.
+        let head = if metadata_index == 4 {
+            Hash {
+                r#type: SHA3_256_TYPE.to_vec(),
+                value: vec![5; 32],
+            }
+            .encode_to_vec()
+        } else {
+            metadata_bytes([5; 32])
+        };
+        let mut buffers = serialize_part(&Part::new(metadata_index, head)).collect::<Vec<_>>();
         buffers.extend(serialize_part(&Part::new(service_index, vec![1, 2, 3])));
         write_bee(&mut File::create(&path).unwrap(), buffers).unwrap();
         path
@@ -366,7 +396,7 @@ mod tests {
 
     #[test]
     fn a_gateway_file_gives_its_layout() {
-        let path = file("gateway", 5, 6);
+        let path = file("gateway", 4, 5);
         assert_eq!(inspect(&path).unwrap().layout, Layout::Gateway);
         std::fs::remove_file(path).unwrap();
     }
@@ -437,7 +467,7 @@ mod tests {
             .filter_map(|b| b.head.as_ref())
             .map(|h| h.index)
             .collect();
-        assert_eq!(heads, vec![5, 6]);
+        assert_eq!(heads, vec![5]);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -487,14 +517,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_directory_package_gives_the_metadata_and_the_service_blocks() {
+    async fn a_directory_package_gives_the_service_blocks() {
         let content = vec![9u8; 5000];
         let (base, blocks, id) = directory("ok", &content, false);
         let info = inspect_directory(&base, &blocks, id).unwrap();
         assert_eq!(info.service_id, id);
         assert!(info.directory.as_ref().unwrap().metadata.is_some());
         let (heads, bytes, markers) = heads_and_bytes(base.clone(), &info).await;
-        assert_eq!(heads, vec![5, 6]);
+        assert_eq!(heads, vec![5]);
         assert_eq!(markers, 2, "the start and the end marker of the block");
         assert!(bytes.ends_with(&content));
         let _ = std::fs::remove_dir_all(base);
@@ -507,7 +537,7 @@ mod tests {
         let info = inspect_directory(&base, &blocks, id).unwrap();
         assert!(info.directory.as_ref().unwrap().metadata.is_none());
         let (heads, _, _) = heads_and_bytes(base.clone(), &info).await;
-        assert_eq!(heads, vec![6]);
+        assert_eq!(heads, vec![5]);
         let _ = std::fs::remove_dir_all(base);
     }
 

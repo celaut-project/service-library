@@ -458,9 +458,9 @@ mod tests {
     }
 
     use crate::manager::Limits;
-    use celaut_proto::celaut::instance::{Uri, UriSlot};
+    use celaut_proto::celaut::instance::UriSlot;
     use celaut_proto::celaut::service::{api::Slot, Api};
-    use celaut_proto::celaut::{Configuration, Instance, ServiceInstance};
+    use celaut_proto::celaut::{Configuration, Instance, ServiceInstance, Uri};
     use std::sync::Mutex;
 
     /// A node that starts instances with an address, and stops them after `stop_delay`.
@@ -491,9 +491,11 @@ mod tests {
                         uri: vec![Uri {
                             ip: "10.0.0.2".into(),
                             port: 40000,
+                            ..Default::default()
                         }],
                     }],
                 }),
+                envs_salt: Vec::new(),
                 receipt: None,
             })
         }

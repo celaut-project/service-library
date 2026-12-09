@@ -1,15 +1,22 @@
-"""Generate the test vectors of service-library from the code of nodo.
+"""Generate the test vectors of service-library from the code of nodo c2a61f6f.
 
-Run from the nodo checkout, with its interpreter:
+Run from the nodo checkout, with its interpreter (protobuf below 7):
 
     cd /path/to/nodo && PYTHONDONTWRITEBYTECODE=1 venv/bin/python \
         /path/to/service-library/crates/service-library/tests/data/gen_node_vectors.py OUT_DIR
 
-It writes OUT_DIR/node_receipts.json and OUT_DIR/node_vectors.json. Every digest, hash and
-signature in them is computed by the digest functions of nodo (``execution_receipt``,
-``statement_signature``, ``signed_offer``, ``offchain_proof``, ``fault_proofs``,
-``node_identity``, ``ledger``). The keys are fixed seeds, so the output is deterministic:
-Ed25519 is deterministic and nothing here reads the clock or a random source.
+It writes OUT_DIR/node_receipts.json, OUT_DIR/node_vectors.json,
+OUT_DIR/node_bibliography.json (``bibliography_forms``),
+OUT_DIR/node_chat.json (``chat_entries``) and
+OUT_DIR/node_domains.json (``network_domain.from_service_json`` and ``same_domain``) and
+OUT_DIR/node_slot_trees.json (the trees of slots and networks that the packer builds, and
+``networks._slot_exposes``). Every message is signed
+with ``signed.wrap_with`` of nodo (``src/identity/signed.py``), and every digest and hash is
+computed by the functions of nodo (``execution_receipt``, ``statement_signature``,
+``signed_offer``, ``offchain_proof``, ``fault_proofs``, ``ledger``, ``terms``). The key is a
+fixed seed and the data directory is a temporary one (``tests/config_bootstrap.py``), so
+the output is deterministic and no live node is read: Ed25519 is deterministic and nothing
+here reads the clock or a random source.
 """
 import json
 import os
@@ -24,258 +31,109 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa: E402
 
 from protos import celaut_pb2 as pb  # noqa: E402
+from protos import observe_pb2, registry_pb2  # noqa: E402
 from src.database import ledger  # noqa: E402
 from src.identity import execution_receipt as er  # noqa: E402
-from src.identity import node_identity as ni  # noqa: E402
+from src.identity import signed  # noqa: E402
 from src.identity import statement_signature as ss  # noqa: E402
 from src.reputation_system import fault_proofs, offchain_proof  # noqa: E402
-from src.utils import hashing, keyvalue  # noqa: E402
+from src.tunneling.rpc_tunnel import tunnel_request  # noqa: E402
+from src.utils import hashing, network_domain, quantities, terms  # noqa: E402
 from src.utils.cost_functions import signed_offer  # noqa: E402
+from src.utils.cost_functions.architecture_resources import architecture_descriptors  # noqa: E402
+from src.utils.descriptor_file import formal_id  # noqa: E402
 
 OUT = sys.argv[1]
 SEED = bytes(range(32))
 KEY = ed25519.Ed25519PrivateKey.from_private_bytes(SEED)
 PEER_ID = KEY.public_key().public_bytes(
     serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
-
-
-def sign(payload: str) -> str:
-    return KEY.sign(payload.encode("utf-8")).hex()
+TS = 1798329600
 
 
 def raw(message) -> str:
     return message.SerializeToString().hex()
 
 
+def wrap(content) -> pb.Signed:
+    return signed.wrap_with(content, KEY)
+
+
 # -- Receipts ------------------------------------------------------------------------------
 
-# The inputs of the receipts: the fields that a node fills in; the rest is computed below.
-CASES = {
- "start_resources_kernel": {
-  "kind": "start",
-  "execution_name": "b08b762433f9c582f3347fbe192e523260278d24533a94e1972fbcddba42158a",
-  "ts": 1798329600,
-  "service_id_type": "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a",
-  "service_id_value": "63e5b5a4137cfa77cb9d10adae081d0df082a826d8441721460d5933f5800056",
-  "envs_digest": "e684ff3022c2a14c62addd0129cd4a5d3dc95b2d13a924ce4fc57aa7e9842a45",
-  "envs_salt": "000102030405060708090a0b0c0d0e0f",
-  "initial_mu": "12345678",
-  "plane": "",
-  "session": "",
-  "slot": "",
-  "seq": 0,
-  "in_events": 0,
-  "in_bytes": 0,
-  "in_head": "",
-  "out_events": 0,
-  "out_bytes": 0,
-  "out_head": "",
-  "mu_charged": "",
-  "coverage": "",
-  "capture_mode": "",
-  "degraded_reason": "",
-  "cpu_period": 100000,
-  "cpu_quota": 200000,
-  "mem_limit": 536870912,
-  "disk_space": 1073741824,
-  "kernel": "6923dd1bc0460082c5d55a831908c24a282860b7f1cd6c2b79cf1bc8857c639c",
-  "devices": []
- },
- "start_devices": {
-  "kind": "start",
-  "execution_name": "b08b762433f9c582f3347fbe192e523260278d24533a94e1972fbcddba42158a",
-  "ts": 1798329600,
-  "service_id_type": "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a",
-  "service_id_value": "63e5b5a4137cfa77cb9d10adae081d0df082a826d8441721460d5933f5800056",
-  "envs_digest": "e684ff3022c2a14c62addd0129cd4a5d3dc95b2d13a924ce4fc57aa7e9842a45",
-  "envs_salt": "000102030405060708090a0b0c0d0e0f",
-  "initial_mu": "12345678",
-  "plane": "",
-  "session": "",
-  "slot": "",
-  "seq": 0,
-  "in_events": 0,
-  "in_bytes": 0,
-  "in_head": "",
-  "out_events": 0,
-  "out_bytes": 0,
-  "out_head": "",
-  "mu_charged": "",
-  "coverage": "",
-  "capture_mode": "",
-  "degraded_reason": "",
-  "cpu_period": 0,
-  "cpu_quota": 0,
-  "mem_limit": 0,
-  "disk_space": 0,
-  "kernel": "6923dd1bc0460082c5d55a831908c24a282860b7f1cd6c2b79cf1bc8857c639c",
-  "devices": [
-   "10de:1ad0",
-   "10de:2204"
-  ]
- },
- "start_bare": {
-  "kind": "start",
-  "execution_name": "b08b762433f9c582f3347fbe192e523260278d24533a94e1972fbcddba42158a",
-  "ts": 1798329600,
-  "service_id_type": "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a",
-  "service_id_value": "63e5b5a4137cfa77cb9d10adae081d0df082a826d8441721460d5933f5800056",
-  "envs_digest": "e684ff3022c2a14c62addd0129cd4a5d3dc95b2d13a924ce4fc57aa7e9842a45",
-  "envs_salt": "000102030405060708090a0b0c0d0e0f",
-  "initial_mu": "12345678",
-  "plane": "",
-  "session": "",
-  "slot": "",
-  "seq": 0,
-  "in_events": 0,
-  "in_bytes": 0,
-  "in_head": "",
-  "out_events": 0,
-  "out_bytes": 0,
-  "out_head": "",
-  "mu_charged": "",
-  "coverage": "",
-  "capture_mode": "",
-  "degraded_reason": "",
-  "cpu_period": 0,
-  "cpu_quota": 0,
-  "mem_limit": 0,
-  "disk_space": 0,
-  "kernel": "",
-  "devices": []
- },
- "checkpoint": {
-  "kind": "checkpoint",
-  "execution_name": "b08b762433f9c582f3347fbe192e523260278d24533a94e1972fbcddba42158a",
-  "ts": 1798329600,
-  "service_id_type": "",
-  "service_id_value": "",
-  "envs_digest": "",
-  "envs_salt": "",
-  "initial_mu": "",
-  "plane": "tunnel",
-  "session": "00112233445566778899aabbccddeeff",
-  "slot": "8080",
-  "seq": 1,
-  "in_events": 1,
-  "in_bytes": 4,
-  "in_head": "4cc36e6c5ce771828a06755610180b0db14686b7b88ec9aca2d94dc67cb82b58",
-  "out_events": 2,
-  "out_bytes": 5,
-  "out_head": "721ba2dbda02e1f8d3f9bf151175163f77ece18af91d85a2357a438d36f2ed85",
-  "mu_charged": "7",
-  "coverage": "client-tunnel",
-  "capture_mode": "",
-  "degraded_reason": "",
-  "cpu_period": 0,
-  "cpu_quota": 0,
-  "mem_limit": 0,
-  "disk_space": 0,
-  "kernel": "",
-  "devices": []
- },
- "close": {
-  "kind": "close",
-  "execution_name": "b08b762433f9c582f3347fbe192e523260278d24533a94e1972fbcddba42158a",
-  "ts": 1798329600,
-  "service_id_type": "",
-  "service_id_value": "",
-  "envs_digest": "",
-  "envs_salt": "",
-  "initial_mu": "",
-  "plane": "tunnel",
-  "session": "00112233445566778899aabbccddeeff",
-  "slot": "8080",
-  "seq": 1,
-  "in_events": 1,
-  "in_bytes": 4,
-  "in_head": "4cc36e6c5ce771828a06755610180b0db14686b7b88ec9aca2d94dc67cb82b58",
-  "out_events": 2,
-  "out_bytes": 5,
-  "out_head": "721ba2dbda02e1f8d3f9bf151175163f77ece18af91d85a2357a438d36f2ed85",
-  "mu_charged": "7",
-  "coverage": "client-tunnel",
-  "capture_mode": "",
-  "degraded_reason": "",
-  "cpu_period": 0,
-  "cpu_quota": 0,
-  "mem_limit": 0,
-  "disk_space": 0,
-  "kernel": "",
-  "devices": []
- }
-}
+def chain(events, head):
+    return pb.EventChain(events=events, bytes=events * 10, head=er.as_hash(head))
 
 
-def receipt_vectors():
-    old = CASES
+def receipts():
+    start = pb.StartReceipt(
+        ts=TS, execution_name=er.as_hash(er.execution_name("tok-1", PEER_ID)),
+        service_id=pb.Hash(type=hashing.SHA3_256_ID, value=bytes.fromhex("63" * 32)),
+        envs_digest=er.as_hash("e6" * 32), initial_mu=pb.Amount(n="12345678"))
+    tunnel = pb.TunnelCheckpoint(
+        ts=TS + 5, execution_name=er.as_hash(er.execution_name("tok-1", PEER_ID)),
+        session=bytes(range(16)), port=8080, seq=1, close=False,
+        into_instance=chain(2, "11" * 32), from_instance=chain(3, "22" * 32),
+        mu_charged=pb.Amount(n="6"))
+    close = pb.TunnelCheckpoint()
+    close.CopyFrom(tunnel)
+    close.seq, close.close, close.mu_charged.n = 2, True, "9"
+    observe = observe_pb2.ObserveCheckpoint(
+        ts=TS + 7, execution_name=er.as_hash(er.execution_name("tok-1", PEER_ID)),
+        session=bytes(range(16, 32)), seq=1, close=False,
+        into_instance=chain(1, "33" * 32), from_instance=chain(0, er.CHAIN_GENESIS),
+        coverage=er.COVERAGE_TAP, capture_mode="pcap")
+    counters = observe_pb2.ObserveCheckpoint()
+    counters.CopyFrom(observe)
+    counters.coverage, counters.capture_mode = er.COVERAGE_COUNTERS, "counters"
+    counters.degraded_reason = "no pcap"
     out = {}
-    for name, v in old.items():
-        r = pb.ExecutionReceipt(
-            kind=v["kind"], execution_name=v["execution_name"], ts=v["ts"],
-            envs_digest=v["envs_digest"], envs_salt=bytes.fromhex(v["envs_salt"]),
-            plane=v["plane"], session=v["session"], slot=v["slot"], seq=v["seq"],
-            in_events=v["in_events"], in_bytes=v["in_bytes"], in_head=v["in_head"],
-            out_events=v["out_events"], out_bytes=v["out_bytes"], out_head=v["out_head"],
-            coverage=v["coverage"], capture_mode=v["capture_mode"],
-            degraded_reason=v["degraded_reason"], cpu_period=v["cpu_period"],
-            cpu_quota=v["cpu_quota"], mem_limit=v["mem_limit"], disk_space=v["disk_space"],
-            kernel=v["kernel"], devices=v["devices"])
-        if v["kind"] == "start":
-            r.service_id.type = bytes.fromhex(v["service_id_type"])
-            r.service_id.value = bytes.fromhex(v["service_id_value"])
-        if v["initial_mu"]:
-            r.initial_mu.n = v["initial_mu"]
-        if v["mu_charged"]:
-            r.mu_charged.n = v["mu_charged"]
-        er.sign_with(r, KEY)
-        entry = dict(v)
-        entry.update(peer_id=r.peer_id, signature=r.signature,
-                     canonical=er.canonical_receipt(r), digest=er.receipt_digest(r),
-                     payload=er.signed_bytes(r).decode(), bytes=raw(r))
-        out[name] = entry
+    for name, content in (("start", start), ("tunnel_checkpoint", tunnel),
+                          ("tunnel_close", close), ("observe_tap", observe),
+                          ("observe_counters", counters)):
+        s = wrap(content)
+        assert er.problems(s, peer_id=PEER_ID) == [], (name, er.problems(s))
+        r = er.read(s)
+        out[name] = {"bytes": raw(s), "digest": er.receipt_digest(s), "kind": r.kind,
+                     "plane": r.plane, "coverage": r.coverage,
+                     "execution_name": r.execution_name}
     return out
 
 
 # -- Statements ----------------------------------------------------------------------------
 
-def chain(account: str, rows):
-    """(movements, head_seq, head_hash, balance) of rows (kind, amount, ref, detail)."""
+def movements(account: str, rows):
+    """(account_ref, movements, head_hash, balance) of rows (kind, amount, ref, detail)."""
     ref = ledger.account_ref(account)
-    prev, balance, movements = ledger.genesis_hash_of_ref(ref), 0, []
+    prev, balance, out = ledger.genesis_hash_of_ref(ref), 0, []
     for i, (kind, amount, iref, detail) in enumerate(rows, 1):
         balance += amount
-        m = pb.BalanceMovement(
-            seq=i, ts=1798329000 + i, kind=kind, instance_ref=iref, prev_hash=prev,
-            detail=ledger.canonical_detail(detail) or "")
-        m.amount.n = str(amount)
-        m.balance_after.n = str(balance)
-        movements.append(m)
-        prev = ss.movement_hash(m)
-    return ref, movements, len(rows), prev, balance
+        m = ledger.movement_message(prev, i, 1798329000 + i, amount, balance, kind, iref,
+                                    detail)
+        out.append(m)
+        prev = ledger.message_hash(m)
+    return ref, out, prev, balance
 
 
 def statement(name, account, rows, **fields):
-    ref, movements, head_seq, head_hash, balance = chain(account, rows)
-    s = pb.BalanceStatement(ts=1798329600, account_ref=ref, from_seq=1, to_seq=head_seq,
-                            head_seq=head_seq, head_hash=head_hash, **fields)
-    s.movements.extend(movements)
-    s.balance.n = str(balance)
-    digest = ss.statement_digest(s)
-    s.signature = sign(ni.statement_payload(PEER_ID, digest))
-    assert ss.verify(s, PEER_ID)
+    ref, ms, head_hash, balance = movements(account, rows)
+    s = pb.BalanceStatement(ts=TS, account_ref=ledger.to_hash(ref), from_seq=1 if rows else 0,
+                            to_seq=len(rows), head_seq=len(rows),
+                            head_hash=ledger.to_hash(head_hash), balance=pb.Amount(n=str(balance)),
+                            **fields)
+    s.movements.extend(ms)
+    sig = wrap(s)
+    assert ss.verify(sig, PEER_ID)
     return {
-        "name": name, "account": account, "bytes": raw(s), "digest": digest,
-        "payload": ni.statement_payload(PEER_ID, digest), "signature": s.signature,
-        "peer_id": PEER_ID, "account_ref": ref,
-        "genesis_hash": ledger.genesis_hash(account),
-        "movement_hashes": [ss.movement_hash(m) for m in s.movements],
+        "name": name, "account": account, "bytes": raw(sig), "peer_id": PEER_ID,
+        "account_ref": ref, "genesis_hash": ledger.genesis_hash(account),
+        "movement_hashes": [ss.movement_hash(m) for m in ms],
     }
 
 
-def statements():
+def statement_rows():
     iref = ledger.instance_ref("child-token")
-    rows = [
+    return [
         ("start", 1000, "", {"execution_name": "ab" * 32}),
         ("maintenance", -10, "", {"seconds": "60"}),
         ("child_start", -100, iref, {"actor": "instance"}),
@@ -283,181 +141,289 @@ def statements():
         ("refund", -890, "", {"refunds_seq": "1"}),
         ("stop", 0, "", {"reason": "stopped", "leftover": "0"}),
     ]
+
+
+def statements():
+    iref = ledger.instance_ref("child-token")
+    rows = statement_rows()
     return [
         statement("plain", "client-1", rows),
         statement("relayed_with_service_and_ref", "client-1", rows, relayed=True,
-                  service_id="cd" * 32, instance_ref=iref, oldest_seq=1, retention_days=30),
+                  service_id=pb.Hash(type=hashing.SHA3_256_ID, value=bytes.fromhex("cd" * 32)),
+                  instance_ref=ledger.to_hash(iref), oldest_seq=1, retention_days=30),
         statement("empty_account", "client-2", []),
     ]
 
 
 # -- Offers --------------------------------------------------------------------------------
 
-def offer(name, valid_until=1798333200, volatility=0.5, bounded=True, scarcity=None,
-          on_close=pb.ON_CLOSE_STOP, closes_at=1798340000, sign_it=True):
-    o = pb.EstimatedCost(maintenance_seconds_loop=60, price_bounded=bounded,
-                         price_volatility=volatility, volatility_period_seconds=3600,
-                         valid_until=valid_until, closes_at=closes_at, on_close=on_close)
-    o.cost.n = "100"
-    o.init_maintenance_cost.n = "7"
-    o.max_maintenance_cost.n = "9"
-    for key, value in (scarcity if scarcity is not None else
-                       (("ram", 250000), ("cpu", 1), ("disk", 1000000), ("mem", 0))):
-        o.launch_scarcity.add(key=key, value=value)
-    digest = signed_offer.offer_digest(o)
-    if sign_it:
-        o.signature = sign(ni.offer_payload(PEER_ID, digest))
-        assert signed_offer.verify(o, PEER_ID)
-    return {"name": name, "bytes": raw(o), "digest": digest, "peer_id": PEER_ID,
-            "payload": ni.offer_payload(PEER_ID, digest), "signature": o.signature,
-            "valid_until": valid_until, "committed_until": signed_offer.committed_until(o, PEER_ID)}
+def seal(offer: pb.EstimatedCost, valid_until: int) -> pb.Signed:
+    """``signed_offer.seal`` with the key of the vectors in place of the key of the node."""
+    content = pb.EstimatedCost()
+    content.CopyFrom(offer)
+    if int(valid_until) > 0 and signed_offer.scarcity_of(content):
+        content.valid_until = int(valid_until)
+    else:
+        content = signed_offer.without_load(content)
+        content.valid_until = 0
+    return wrap(content)
+
+
+def offer(name, valid_until=1798333200, volatility=0.5, load=None, close=True):
+    o = pb.EstimatedCost(cost=pb.Amount(n="100"), init_maintenance_cost=pb.Amount(n="7"),
+                         max_maintenance_cost=pb.Amount(n="9"), maintenance_seconds_loop=60)
+    o.promises.append(terms.launch_load(load if load is not None else
+                                        {"cpu": 1, "mem": 0, "disk": 1000000}))
+    o.promises.append(terms.price_bound(volatility, 3600))
+    if close:
+        o.conditions.append(terms.schedule([(60, 120)]))
+        o.conditions.append(terms.on_close("stop"))
+    s = seal(o, valid_until)
+    assert signed_offer.verify(s, PEER_ID) is not None
+    return {"name": name, "bytes": raw(s), "peer_id": PEER_ID,
+            "load": signed_offer.scarcity_of(signed_offer.content(s)),
+            "committed_until": signed_offer.committed_until(s, PEER_ID)}
 
 
 def offers():
     return [
         offer("signed"),
-        offer("signed_volatility_tenth", volatility=0.1, scarcity=(("cpu", 5), ("mem", 6), ("disk", 7))),
-        offer("unbounded_no_close", bounded=False, volatility=0.0, closes_at=0,
-              on_close=pb.ON_CLOSE_UNSPECIFIED if hasattr(pb, "ON_CLOSE_UNSPECIFIED") else 0),
-        offer("no_promise", valid_until=0, scarcity=(), sign_it=False),
+        offer("signed_volatility_tenth", volatility=0.1, load={"cpu": 5, "mem": 6, "disk": 7}),
+        offer("no_close", volatility=0.0, close=False),
+        offer("no_promise", valid_until=0, load={}),
     ]
 
 
 # -- Peers ---------------------------------------------------------------------------------
 
-def peer_vector(name, peer, signed=True):
-    peer.public_key = PEER_ID
-    peer.ts = 1798329600
-    digest = ni.canonical_peer_content_digest(peer)
-    payload = ni.canonical_peer_payload(PEER_ID, peer.ts, digest)
-    peer.signature = sign(payload) if signed else ""
-    return {"name": name, "bytes": raw(peer), "digest": digest, "payload": payload,
-            "signature": peer.signature, "peer_id": PEER_ID}
+def architecture_entries(aliases):
+    """The entries of ``Peer.resources`` for ``aliases`` as
+    ``architecture_resources.announced_resources`` makes them (one for each descriptor of
+    the architecture, ``_entry``), with fixed figures in place of the ones of the host."""
+    return [architecture_entry(aliases, d) for d in architecture_descriptors(aliases)]
 
 
-def full_peer():
-    peer = pb.Peer()
-    peer.signature_scheme.CopyFrom(er.receipt_scheme())
-    for tags, prose, formal in ((["tcp"], "TCP", b""), (["tls"], "", b"\x01")):
-        pass
-    uri = peer.uri.add(ip="1.2.3.4", port=8080, expiry_unix_timestamp=1800000000)
-    uri.transport.tags.append("tcp")
-    uri.protocol_stack.add(tags=["tls", "h2"], prose="TLS", formal=b"\x01")
-    uri.protocol_stack.add(tags=["bee"], prose="", formal=b"")
-    uri2 = peer.uri.add(ip="abc.onion", port=80, expiry_unix_timestamp=1800000001)
-    uri2.transport.formal = b"\x09"
-    uri2.transport.tags.extend(["tor", "onion"])
-    contract = peer.payment_contracts.add()
-    contract.contract.ledger.tags.extend(["ergo", "erg"])
-    contract.contract.ledger.formal = b"net=main"
-    contract.contract.ledger.prose = "Ergo"
-    contract.contract.protocol.tags.append("p2pk")
-    contract.contract.xattrs.add(key="addr", value=b"\x01\x02")
-    contract.contract.xattrs.add(key="empty")
-    contract.mu_per_unit.n = "12345"
-    keyvalue.set_value(peer.rates, "build_mu", pb.Amount(n="10"))
-    keyvalue.set_value(peer.rates, "statement_query_mu", pb.Amount(n="3"))
-    keyvalue.set_value(peer.limits, "max_concurrent_connections:*", 5)
-    peer.limits.add(key="zero", value=0)
-    peer.limits.add(key="unset")
-    res = peer.resources.add()
-    res.architecture.tags.append("linux/amd64")
-    res.resources.cpu_period = 100000
-    res.resources.mem_limit = 1 << 30
-    res.resources.cpu_quota = 0
-    res.resources.benchmark.add(key="sha256_hashes_per_sec", value=1234567)
-    res.resources.benchmark.add(key="unset")
-    res2 = peer.resources.add()
-    res2.architecture.tags.append("linux/arm64")
-    dev = peer.devices.add()
-    dev.architecture.tags.append("nvidia")
-    dev.resources.at_init.mem_limit = 4096
-    dev.resources.at_most.disk_space = 1
-    dev.attach.extend([pb.Device.ATTACH_ON_REQUEST, pb.Device.ATTACH_AT_START])
-    dev2 = peer.devices.add()
-    dev2.architecture.tags.append("amd")
-    dev2.resources.at_init.SetInParent()
-    peer.activity_window.on_close = pb.ON_CLOSE_STOP
-    peer.activity_window.spans.add(start_minute=1320, end_minute=360)
-    peer.activity_window.spans.add(start_minute=60, end_minute=120)
-    return peer
+def architecture_entry(aliases, descriptor):
+    entry = pb.ArchitectureResources()
+    entry.architecture.formal = descriptor.formal
+    entry.architecture.tags.extend(aliases)
+    at_most = registry_pb2.Sysresources(cpu_period=100000, cpu_quota=400000,
+                                        mem_limit=1 << 33, disk_space=1 << 36)
+    quantities.set_announcement(entry, at_most)
+    return entry
+
+
+def peer_vector(name, peer):
+    peer.ts = TS
+    s = wrap(peer)
+    body = pb.Signed.Body.FromString(s.body)
+    return {"name": name, "bytes": raw(s), "peer_id": PEER_ID,
+            "bibliography_ids": [formal_id(bytes(d.formal)) for d in body.bibliography],
+            "architecture_ids": [formal_id(bytes(r.architecture.formal))
+                                 for r in peer.resources if r.architecture.formal]}
 
 
 def peers():
-    bare = pb.Peer()
-    bare.signature_scheme.CopyFrom(er.receipt_scheme())
-    empty_window = pb.Peer()
-    empty_window.signature_scheme.CopyFrom(er.receipt_scheme())
-    empty_window.activity_window.SetInParent()
-    return [peer_vector("full", full_peer()), peer_vector("bare", bare),
-            peer_vector("empty_window", empty_window)]
+    full = pb.Peer(uri=[pb.Uri(ip="1.2.3.4", port=8080), pb.Uri(ip="abc.onion", port=80)])
+    full.conditions.append(terms.schedule([(1320, 360), (60, 120)]))
+    full.conditions.append(terms.on_close("stop"))
+    full.promises.append(terms.price_bound(0.5, 3600))
+    # The architectures name their documents by id: the bibliography of the body has the
+    # architecture, and not the documents (``signed.signed_bibliography``, nodo#702).
+    documents = pb.Peer(uri=[pb.Uri(ip="1.2.3.4", port=8080)])
+    documents.resources.extend(architecture_entries(["linux/amd64"])
+                               + architecture_entries(["linux/arm64"]))
+    return [peer_vector("full", full), peer_vector("bare", pb.Peer()),
+            peer_vector("documents_by_id", documents)]
 
 
 # -- Reputation proofs ---------------------------------------------------------------------
 
 def proof_vector(name, proof, bits=0):
-    proof.publisher = PEER_ID
-    proof.signature_scheme.CopyFrom(er.receipt_scheme())
-    proof.ts = 1798329600
-    if bits:
-        assert offchain_proof.mine(proof, bits)
-    digest = offchain_proof.proof_digest(proof)
-    proof.signature = sign(ni.reputation_proof_payload(PEER_ID, digest))
-    assert offchain_proof.verify(proof)
-    return {"name": name, "bytes": raw(proof), "base": offchain_proof.pow_base(proof),
-            "digest": digest, "pow_bits": offchain_proof.pow_bits(proof),
-            "pow_nonce": proof.pow_nonce, "peer_id": PEER_ID,
-            "payload": ni.reputation_proof_payload(PEER_ID, digest),
-            "signature": proof.signature}
+    proof.ts = TS
+    body = signed.body_for(proof, signed.public_bytes(KEY))
+    body_bytes = offchain_proof.mine(body, proof, bits) if bits else body.SerializeToString()
+    s = pb.Signed(body=body_bytes, signature=KEY.sign(body_bytes))
+    assert offchain_proof.verify(s)
+    return {"name": name, "bytes": raw(s), "pow_bits": offchain_proof.pow_bits(s),
+            "pow_nonce": proof.pow_nonce, "peer_id": PEER_ID}
 
 
-def evidence():
-    ev = pb.FaultEvidence(reason="killed_with_mu", accused=PEER_ID)
-    ref, movements, head_seq, head_hash, balance = chain("acct", [
-        ("start", 10, "", None), ("refund", -5, "", {"lost": "father_gone"})])
-    s = ev.statements.add(ts=1798329600, account_ref=ref, from_seq=1, to_seq=2,
-                          head_seq=head_seq, head_hash=head_hash)
-    s.movements.extend(movements)
-    s.balance.n = str(balance)
-    s.signature = sign(ni.statement_payload(PEER_ID, ss.statement_digest(s)))
-    r = ev.receipts.add(kind="checkpoint", execution_name="ee" * 32, ts=1798329700,
-                        plane="tunnel", session="ff" * 8, slot="80", seq=1, in_events=1,
-                        in_bytes=2, in_head="11" * 32, out_events=3, out_bytes=4,
-                        out_head="22" * 32, coverage="client-tunnel")
-    r.mu_charged.n = "6"
-    er.sign_with(r, KEY)
-    return ev
+def opinion(obj: bytes, amount: int, positive: bool, content: bytes = b""):
+    return pb.ReputationOpinion(type=offchain_proof.node_type(), object=obj, amount=amount,
+                                positive=positive, content=content)
 
 
 def proofs():
-    simple = pb.ReputationProof()
-    simple.opinions.add(type="celaut-node", object="cd" * 32, amount=40, positive=True,
-                        content=b"hi")
-    simple.opinions.add(type="celaut-node", object="ab" * 32, amount=0, positive=False)
-    full = pb.ReputationProof()
-    full.opinions.add(type="celaut-node", object="cd" * 32, amount=40, positive=True,
-                      content=b"hi")
-    ev = evidence()
-    full.opinions.add(type="celaut-node", object=PEER_ID, amount=0, positive=False,
-                      content=b'{"reason":"killed_with_mu"}', evidence=ev)
-    p2 = full.ledger_proofs.add()
-    p2.ledger.tags.append("ergo")
-    p2.ledger.formal = b"x"
-    p2.protocol.tags.append("p2pk")
-    p2.xattrs.add(key="attestation", value=b"\xaa")
-    p1 = full.ledger_proofs.add()
-    p1.ledger.tags.append("bitcoin")
-    out = [proof_vector("simple", simple), proof_vector("with_evidence_and_pointers", full),
-           proof_vector("mined_8_bits", _mined())]
-    for vec in out:
-        pass
-    return out, ev
+    return [
+        proof_vector("simple", pb.ReputationProof(opinions=[
+            opinion(bytes.fromhex("cd" * 32), 40, True, b"hi"),
+            opinion(bytes.fromhex("ab" * 32), 0, False)])),
+        proof_vector("one_opinion", pb.ReputationProof(opinions=[
+            opinion(bytes.fromhex("cd" * 32), 7, True)])),
+        proof_vector("mined_8_bits", pb.ReputationProof(opinions=[
+            opinion(bytes.fromhex("cd" * 32), 1, True)]), bits=8),
+    ]
 
 
-def _mined():
-    proof = pb.ReputationProof()
-    proof.opinions.add(type="celaut-node", object="cd" * 32, amount=1, positive=True)
-    return proof
+# -- Fault evidence ------------------------------------------------------------------------
+
+def evidence():
+    """A ``FaultEvidence`` as ``fault_proofs.evidence_of`` makes it: the reason and the
+    Signed messages of the accused (a statement and a tunnel checkpoint)."""
+    ref, ms, head_hash, balance = movements("acct", [
+        ("start", 10, "", None), ("refund", -5, "", {"lost": "father_gone"})])
+    s = pb.BalanceStatement(ts=TS, account_ref=ledger.to_hash(ref), from_seq=1, to_seq=2,
+                            head_seq=2, head_hash=ledger.to_hash(head_hash),
+                            balance=pb.Amount(n=str(balance)))
+    s.movements.extend(ms)
+    receipt = wrap(pb.TunnelCheckpoint(
+        ts=TS + 100, execution_name=er.as_hash("ee" * 32), session=bytes(16), port=80,
+        seq=1, into_instance=chain(1, "11" * 32), from_instance=chain(3, "22" * 32),
+        mu_charged=pb.Amount(n="6")))
+    ev = pb.FaultEvidence(reason=fault_proofs.reason_descriptor("killed_with_mu"),
+                          evidence=[wrap(s), receipt])
+    return evidence_vector(ev)
+
+
+def evidence_vector(ev):
+    proven = fault_proofs.check(ev)
+    return {"bytes": raw(ev), "digest": fault_proofs.digest(ev),
+            "accused": fault_proofs.accused_of(ev),
+            "reason": fault_proofs.reason_of(ev.reason),
+            "proven": proven is not None}
+
+
+def inconsistent_evidence(unreadable: bool):
+    """A ``FaultEvidence`` of ``statement_inconsistent`` with one page of two movements.
+
+    ``unreadable``: the amount of the second movement is ``05``, which
+    ``integer_text.integer_of`` does not read; by the rule of nodo#704 the page proves
+    nothing (``_prove``: ``_numbers_unreadable``). Else the second movement does not chain
+    to the first (``_chain_problem``), which ``fault_proofs.check`` proves."""
+    ref, ms, _, _ = movements("acct", [("start", 10, "", None), ("refund", -5, "", None)])
+    if unreadable:
+        ms[1].amount.n = "05"
+        ms[1].balance_after.n = "15"
+    else:
+        ms[1].prev_hash.CopyFrom(ledger.to_hash("00" * 32))
+    head = ledger.message_hash(ms[1])
+    s = pb.BalanceStatement(ts=TS, account_ref=ledger.to_hash(ref), from_seq=1, to_seq=2,
+                            head_seq=2, head_hash=ledger.to_hash(head),
+                            balance=pb.Amount(n=ms[1].balance_after.n))
+    s.movements.extend(ms)
+    ev = pb.FaultEvidence(reason=fault_proofs.reason_descriptor("statement_inconsistent"),
+                          evidence=[wrap(s)])
+    return evidence_vector(ev)
+
+
+# -- Bibliography: complete, omitted, stripped (owner Q10) ---------------------------------
+
+def reform(complete: pb.Signed, form: str) -> pb.Signed:
+    """``complete`` (``signed.wrap_with``: the whole bibliography of ``signed.body_for``) in
+    one of three forms. ``omitted``: the writer leaves the bibliography out and signs that
+    body, as a Peer leaves out its documents (nodo#702). ``stripped``: the bibliography is
+    taken out of a signed body and the signature is kept, so the body that the reader holds
+    is not the body that was signed."""
+    if form == "complete":
+        return complete
+    body = pb.Signed.Body.FromString(complete.body)
+    body.ClearField("bibliography")
+    data = body.SerializeToString()
+    if form == "omitted":
+        return pb.Signed(body=data, signature=KEY.sign(data))
+    return pb.Signed(body=data, signature=complete.signature)
+
+
+def bibliography_forms():
+    """For a receipt, a statement and a fault evidence: the three forms, and what nodo says
+    of each (``signed.open_signed``, ``execution_receipt.problems`` and ``receipt_digest``,
+    ``statement_signature.verify``, ``fault_proofs.check`` and ``digest``)."""
+    # A start of this node: the reserved resources name descriptors of the contract
+    # (``quantities.resource``), so the whole bibliography is not empty.
+    content = pb.StartReceipt.FromString(
+        signed.content(pb.Signed.FromString(bytes.fromhex(receipts()["start"]["bytes"])),
+                       pb.StartReceipt).SerializeToString())
+    content.reserved.extend([quantities.resource("cpu", 1500),
+                             quantities.resource("memory", 1 << 30)])
+    start = wrap(content)
+    page = pb.Signed.FromString(bytes.fromhex(statements()[0]["bytes"]))
+    chain_ev = pb.FaultEvidence.FromString(
+        bytes.fromhex(inconsistent_evidence(False)["bytes"]))
+    out = {}
+    for form in ("complete", "omitted", "stripped"):
+        r = reform(start, form)
+        s = reform(page, form)
+        ev = pb.FaultEvidence()
+        ev.CopyFrom(chain_ev)
+        ev.ClearField("evidence")
+        ev.evidence.extend(reform(m, form) for m in chain_ev.evidence)
+        out[form] = {
+            "receipt": {"bytes": raw(r), "digest": er.receipt_digest(r),
+                        "entries": len(pb.Signed.Body.FromString(r.body).bibliography),
+                        "opens": signed.open_signed(r, pb.StartReceipt) is not None,
+                        "problems": er.problems(r, peer_id=PEER_ID)},
+            "statement": {"bytes": raw(s),
+                          "entries": len(pb.Signed.Body.FromString(s.body).bibliography),
+                          "opens": ss.open_statement(s, PEER_ID) is not None,
+                          "verifies": ss.verify(s, PEER_ID)},
+            "evidence": {"bytes": raw(ev), "digest": fault_proofs.digest(ev),
+                         "entries": [len(pb.Signed.Body.FromString(m.body).bibliography)
+                                     for m in ev.evidence],
+                         "proven": fault_proofs.check(ev) is not None},
+        }
+    return out
+
+
+# -- Chat entries (``chat_signature.open_entry``) -----------------------------------------
+
+def chat_entries():
+    """Signed ``ChatEntry`` messages as ``manager.chat`` seals them (``_sealer``: the
+    ``prev_hash`` chain from ``genesis_hash`` and the ``client_ref``), and the verdict of
+    ``chat_signature.open_entry`` for the client ``client-1`` and this node, for a good
+    entry and for each way to fail."""
+    from protos import chat_pb2
+    from src.identity import chat_signature as cs
+    client_id, number = "client-1", 1
+    ref = cs.client_ref(client_id)
+    prev, good = cs.genesis_hash(ref, number), []
+    for sequence, (from_operator, body) in enumerate(
+            [(False, "hello"), (True, "hello, how can I help?")], 1):
+        entry = chat_pb2.ChatEntry(
+            sequence=sequence, conversation_id=number, ts=TS + sequence,
+            from_operator=from_operator, body=body, prev_hash=cs.as_hash(prev),
+            client_ref=cs.as_hash(ref))
+        prev = cs.entry_hash(ref, entry)
+        good.append(wrap(entry))
+    first = cs.content(good[0])
+    other_key = ed25519.Ed25519PrivateKey.from_private_bytes(bytes([9] * 32))
+    other_client = chat_pb2.ChatEntry()
+    other_client.CopyFrom(first)
+    other_client.client_ref.CopyFrom(cs.as_hash(cs.client_ref("client-2")))
+    bad_signature = pb.Signed()
+    bad_signature.CopyFrom(good[0])
+    bad_signature.signature = bytes([good[0].signature[0] ^ 1]) + good[0].signature[1:]
+    # Field 99 (varint 1) is not a field of ChatEntry: protobuf keeps it, and so does the
+    # body that nodo signs.
+    unknown = chat_pb2.ChatEntry.FromString(first.SerializeToString() + bytes([0x98, 0x06, 1]))
+    cases = [
+        ("first", good[0]), ("answer", good[1]),
+        ("wrong_signer", signed.wrap_with(first, other_key)),
+        ("wrong_client_ref", wrap(other_client)),
+        ("bad_signature", bad_signature),
+        ("unknown_field", wrap(unknown)),
+        ("not_a_chat_entry", wrap(pb.StartReceipt(ts=TS))),
+    ]
+    out = []
+    for name, sig in cases:
+        opened = cs.open_entry(sig, ref, PEER_ID)
+        out.append({"name": name, "bytes": raw(sig), "opens": opened is not None,
+                    "sequence": opened.sequence if opened is not None else None,
+                    "body": opened.body if opened is not None else None})
+    thread = chat_pb2.ChatThread(entries=good, latest=len(good))
+    return {"client_id": client_id, "client_ref": ref, "peer_id": PEER_ID,
+            "cases": out, "thread": raw(thread),
+            "entry_hashes": [cs.entry_hash(ref, cs.content(g)) for g in good]}
 
 
 # -- Hashes and references -----------------------------------------------------------------
@@ -471,6 +437,18 @@ def refs():
     origins = {"B": "node"}
     salt = bytes(range(16))
     token = "tok-é-123"
+    # The movements of the test, built as the test builds them: the kind holds only the
+    # formal of the file of the kind (``ledger._kind_descriptor``).
+    def kind(stem, value):
+        formal = pb.Descriptor.FromString(ledger._kind_descriptor(stem)).formal
+        return pb.Policy(descriptor=pb.Descriptor(formal=formal), value=value)
+    m = pb.BalanceMovement(seq=7, ts=1798329600, amount=pb.Amount(n="-15"),
+                           balance_after=pb.Amount(n="985"), kind=kind("tunnel", b"open=1\n"),
+                           instance_ref=ledger.to_hash("bb" * 32),
+                           prev_hash=ledger.to_hash("aa" * 32))
+    stop = pb.BalanceMovement(seq=1, ts=5, amount=pb.Amount(n="0"),
+                              balance_after=pb.Amount(n="0"), kind=kind("stop", b""),
+                              prev_hash=ledger.to_hash("aa" * 32))
     return {
         "peer_id": PEER_ID,
         "instance_ref": ledger.instance_ref(token),
@@ -479,9 +457,8 @@ def refs():
         "token": token,
         "execution_name": er.execution_name(token, PEER_ID),
         "execution_name_by_ref": er.execution_name_by_ref(ledger.instance_ref(token), PEER_ID),
-        "movement_hash": ledger.movement_hash("aa" * 32, 7, 1798329600, -15, 985, "tunnel",
-                                              "bb" * 32, '{"open":true}'),
-        "movement_hash_empty": ledger.movement_hash("aa" * 32, 1, 5, 0, 0, "stop", "", None),
+        "movement_hash": ledger.message_hash(m),
+        "movement_hash_empty": ledger.message_hash(stop),
         "envs": {k: v.hex() for k, v in envs.items()},
         "origins": origins,
         "salt": salt.hex(),
@@ -492,30 +469,151 @@ def refs():
                      "bytes": bytes_in, "head": head_in},
         "chain_out": {"events": [e.hex() for e in events_out], "count": count_out,
                       "bytes": bytes_out, "head": head_out},
-        "scheme": er.canonical_scheme(er.receipt_scheme()),
         # The id of a service is the SHA3-256 of its bytes, with this type id (src/utils/hashing.py).
         "sha3_256_id": hashing.SHA3_256_ID.hex(),
         "sha3_256_hello": hashing.SHA3_256(b"hello").hex(),
     }
 
 
+# -- Domains of networks -------------------------------------------------------------------
+# `network_domain.from_service_json` with `first_block_of(tag)`, as the packer of nodo builds
+# `Service.Network.domain` (`zip_with_dockerfile.py`). The example configuration gives the
+# first block of the main chain of Ergo, and none for Bitcoin.
+
+DOMAIN_CASES = [
+    ("*", {}),
+    ("api.example.com", {}),
+    ("api.example.com", {"port": "443"}),
+    ("postgres:personal-nutrition", {"db.cluster": "abc", "db.engine": "postgresql",
+                                     "db.schema": "personal-nutrition"}),
+    ("nutrition", {"name": "other"}),
+    ("Api.Example.com", {}),
+    ("pow:ergo", {}),
+    ("pow:ergo", {"pow.chain": "ergo", "pow.block_id": "ab" * 32}),
+    ("pow:bitcoin", {"pow.first_block": "00" * 32}),
+]
+
+DOMAIN_ERRORS = [
+    ("*", {"port": "1"}),
+    ("pow:doge", {}),
+    ("pow:ergo", {"pow.chain": "bitcoin"}),
+]
+
+
+def network_of(policy) -> pb.Service.Network:
+    n = pb.Service.Network()
+    n.domain.CopyFrom(policy)
+    return n
+
+
+def domains():
+    cases = []
+    for tag, pairs in DOMAIN_CASES:
+        formal = network_domain.encode_value(pairs) if pairs else b""
+        policy = network_domain.from_service_json(
+            tag, formal, first_block=network_domain.first_block_of(tag))
+        cases.append({"tag": tag, "pairs": pairs, "bytes": raw(policy),
+                      "kind": network_domain.kind_of(network_of(policy))})
+    errors = []
+    for tag, pairs in DOMAIN_ERRORS:
+        try:
+            network_domain.from_service_json(
+                tag, network_domain.encode_value(pairs),
+                first_block=network_domain.first_block_of(tag))
+        except ValueError:
+            errors.append({"tag": tag, "pairs": pairs})
+            continue
+        raise AssertionError(f"nodo took {tag} {pairs}")
+    # `same_domain` (`networks.local_network_instances`: who is a member) for pairs of
+    # domains: the first two differ only in the tags and the prose of the descriptor.
+    base = network_domain.from_service_json("postgres:x", b"")
+    other_text = pb.Policy()
+    other_text.CopyFrom(base)
+    other_text.descriptor.tags[:] = ["something-else"]
+    other_text.descriptor.prose = "any prose"
+    no_formal = pb.Policy()
+    no_formal.CopyFrom(base)
+    no_formal.descriptor.ClearField("formal")
+    other_value = network_domain.from_service_json("postgres:y", b"")
+    other_kind = network_domain.from_service_json("a.example.com", b"")
+    same = [{"a": raw(base), "b": raw(b),
+             "same": network_domain.same_domain(network_of(base), network_of(b))}
+            for b in (other_text, no_formal, other_value, other_kind, base)]
+    return {"cases": cases, "errors": errors, "same_domain": same}
+
+
+# The api of a service.json: one slot per case, as its author writes it.
+SLOT_CASES = [
+    ("postgresql", {"port": 5432, "protocol": ["postgresql"]}),
+    ("http-chat", {"port": 8080, "protocol_stack": [["http"], ["chat"]]}),
+    ("udp", {"port": 5432, "transport": "udp", "protocol": ["postgresql"]}),
+]
+# The protocols of a request, bottom to top: none, one, or several.
+REQUEST_CASES = [["postgresql"], ["http"], ["http", "chat"], ["chat"], ["http", "chat", "x"]]
+TREE_TAG = "postgres:x"
+
+
+def packer(json_object):
+    """The packer of nodo on a service.json, without building its filesystem: only
+    ``parseApi`` and ``_parsed_networks`` run, the functions that build the trees."""
+    from protos import pack_pb2
+    from src.packers.zip_with_dockerfile import ZipContainerPacker
+    p = object.__new__(ZipContainerPacker)
+    p.json = json_object
+    p.service = pack_pb2.Service()
+    return p
+
+
+def slot_trees():
+    from src.manager.networks import _slot_exposes
+    slots = []
+    for name, item in SLOT_CASES:
+        p = packer({"api": [item]})
+        p.parseApi()
+        slot = pb.Service.Api.Slot()
+        slot.ParseFromString(p.service.api.slot[0].SerializeToString())
+        slots.append((name, slot))
+    networks = []
+    for protocols in REQUEST_CASES:
+        declared = packer({"network": [{
+            "tags": [TREE_TAG], "protocol_stack": [[t] for t in protocols]}]})
+        network = declared._parsed_networks()[0]
+        networks.append({
+            "tag": TREE_TAG, "protocols": protocols, "bytes": raw(network),
+            "exposed_by": [name for name, slot in slots if _slot_exposes(slot, network)],
+        })
+    return {"slots": [{"name": name, "bytes": raw(slot)} for name, slot in slots],
+            "networks": networks}
+
+
 def main():
-    proof_list, ev = proofs()
-    # The mined proof needs its nonce before it is signed.
-    mined = pb.ReputationProof()
-    mined.opinions.add(type="celaut-node", object="cd" * 32, amount=1, positive=True)
-    proof_list[2] = proof_vector("mined_8_bits", mined, bits=8)
     vectors = {
         "seed": SEED.hex(), "peer_id": PEER_ID, "statements": statements(),
-        "offers": offers(), "peers": peers(), "proofs": proof_list,
-        "fault_evidence": {"bytes": raw(ev), "digest": fault_proofs.digest(ev)},
+        "offers": offers(), "peers": peers(), "proofs": proofs(),
+        "fault_evidence": evidence(), "fault_unreadable": inconsistent_evidence(True),
+        "fault_chain": inconsistent_evidence(False),
+        # `tunnel_request(token, slot, receipts=True)`: what a client sends first.
+        "tunnel_request": {"token": "tok", "port": 8080,
+                           "bytes": raw(tunnel_request("tok", 8080, receipts=True))},
         "refs": refs(),
     }
     with open(os.path.join(OUT, "node_vectors.json"), "w") as f:
         json.dump(vectors, f, indent=1, sort_keys=True)
         f.write("\n")
     with open(os.path.join(OUT, "node_receipts.json"), "w") as f:
-        json.dump(receipt_vectors(), f, indent=1)
+        json.dump(receipts(), f, indent=1, sort_keys=True)
+        f.write("\n")
+    with open(os.path.join(OUT, "node_bibliography.json"), "w") as f:
+        json.dump(bibliography_forms(), f, indent=1, sort_keys=True)
+        f.write("\n")
+    with open(os.path.join(OUT, "node_chat.json"), "w") as f:
+        json.dump(chat_entries(), f, indent=1, sort_keys=True)
+        f.write("\n")
+    with open(os.path.join(OUT, "node_domains.json"), "w") as f:
+        json.dump(domains(), f, indent=1, sort_keys=True)
+        f.write("\n")
+    with open(os.path.join(OUT, "node_slot_trees.json"), "w") as f:
+        json.dump(slot_trees(), f, indent=1, sort_keys=True)
         f.write("\n")
 
 

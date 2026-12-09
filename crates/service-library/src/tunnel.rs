@@ -1,6 +1,6 @@
 //! `ServiceTunnel`: a byte stream to one port of an instance, through the node.
 //!
-//! The request is `TokenMessage{token, slot, receipts}` at index 1, then each payload at
+//! The request is `TunnelRequest{token, port, policies}` at index 1, then each payload at
 //! index 0. The answer is the bytes of the service at index 0 (`docs/celaut/wire.md`,
 //! section 5), and the signed checkpoints of the execution receipt at index 2
 //! (nodo#419). The end of the request (a half-close) closes the write side of the TCP
@@ -11,7 +11,8 @@
 //!
 //! # Receipts
 //!
-//! The client always asks for receipts (`TokenMessage.receipts`), and it accepts index 2
+//! The client always asks for receipts (the setting `receipts` of `TunnelRequest.policies`,
+//! nodo `src/tunneling/rpc_tunnel.py`), and it accepts index 2
 //! also when it did not ask: a node can send receipts to every caller. Each message
 //! that this side sends at index 0 is one event of the `in` chain, and each message
 //! that it gets at index 0 is one event of the `out` chain ([`crate::receipt`]). The
@@ -27,7 +28,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bee_rpc::buffer::Buffer;
 use bee_rpc::frame::{serialize_part, ParseOptions, Parser, Part};
-use celaut_proto::celaut::{ExecutionReceipt, TokenMessage};
+use celaut_proto::celaut::{Policy, Signed, TunnelRequest};
 use prost::Message;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -59,7 +60,8 @@ const MAX_MARKS: usize = 1 << 16;
 /// One receipt of a tunnel stream, and what this side found in it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamReceipt {
-    pub receipt: ExecutionReceipt,
+    /// A `Signed` `TunnelCheckpoint`, as the node sent it.
+    pub receipt: Signed,
     /// Why the receipt is not valid ([`receipt::problems`] against the node of the
     /// connection and the token). Empty when it is valid.
     pub problems: Vec<String>,
@@ -190,13 +192,24 @@ pub fn open(
     }
 }
 
-/// The handshake of a tunnel: the token, the slot, and the receipts, which the client
-/// always asks for.
-pub fn handshake(token: &str, slot: u16) -> TokenMessage {
-    TokenMessage {
+/// The handshake of a tunnel: the token, the port, and the receipts, which the client
+/// always asks for: the setting `receipts` with an empty value, with the tags, the prose and
+/// the formal of its file (nodo `src/tunneling/rpc_tunnel.py`: `tunnel_request(token, slot,
+/// receipts=True)`; `src/utils/policies.py`: `make`).
+pub fn handshake(token: &str, slot: u16) -> TunnelRequest {
+    let descriptor = crate::schema::parse(include_bytes!(
+        "../contract/descriptors/policies/tunnel_request/receipts.descriptor"
+    ))
+    .expect("a vendored file of the contract is a descriptor file");
+    debug_assert_eq!(descriptor.formal, crate::descriptors::RECEIPTS.as_bytes());
+    TunnelRequest {
         token: token.to_string(),
-        slot: Some(slot.to_string()),
-        receipts: true,
+        instance_ref: None,
+        port: u32::from(slot),
+        policies: vec![Policy {
+            descriptor: Some(descriptor),
+            value: Vec::new(),
+        }],
     }
 }
 
@@ -326,18 +339,24 @@ impl Checker {
     }
 
     /// Check one receipt. Gives the receipts that are ready, in order.
-    fn check(&mut self, receipt: ExecutionReceipt) -> Vec<StreamReceipt> {
+    fn check(&mut self, receipt: Signed) -> Vec<StreamReceipt> {
         let waiting = self.examine(receipt);
         self.waiting.push_back(waiting);
         self.ready()
     }
 
-    fn examine(&mut self, receipt: ExecutionReceipt) -> Waiting {
-        let mut problems = receipt::problems(&receipt, self.peer_id.as_deref(), Some(&self.token));
-        if problems.is_empty() && receipt.kind == receipt::KIND_START {
-            problems.push("a start receipt in a tunnel stream".into());
+    fn examine(&mut self, receipt: Signed) -> Waiting {
+        let mut problems =
+            receipt::problems(&receipt, self.peer_id.as_deref(), Some(&self.token), None);
+        let read = receipt::read(&receipt);
+        // The type is the one that the context names: a stream carries checkpoints only.
+        if read
+            .as_ref()
+            .is_some_and(|r| r.plane != receipt::PLANE_TUNNEL)
+        {
+            problems.push("the receipt is not a TunnelCheckpoint".into());
         }
-        if !problems.is_empty() {
+        let (Some(r), true) = (read, problems.is_empty()) else {
             // Not signed by the node, or not for this token: its counters say nothing.
             return Waiting {
                 checked: StreamReceipt {
@@ -351,32 +370,32 @@ impl Checker {
                 sent: Some(false),
                 got: Some(false),
             };
-        }
+        };
         let mut ordering = Vec::new();
         if self.closed {
             ordering.push("a receipt after the close of the stream".into());
         }
         match &self.session {
-            Some(session) if *session != receipt.session => {
+            Some(session) if *session != r.session => {
                 ordering.push("the session of the stream changes".into());
             }
             Some(_) => {}
-            None => self.session = Some(receipt.session.clone()),
+            None => self.session = Some(r.session.clone()),
         }
-        if receipt.seq <= self.last_seq {
+        if r.seq <= self.last_seq {
             ordering.push(format!(
                 "seq {} does not come after seq {}",
-                receipt.seq, self.last_seq
+                r.seq, self.last_seq
             ));
         }
-        self.last_seq = self.last_seq.max(receipt.seq);
-        if receipt.kind == KIND_CLOSE {
+        self.last_seq = self.last_seq.max(r.seq);
+        if r.kind == KIND_CLOSE {
             self.closed = true;
         }
         let counters = (
-            [receipt.in_events, receipt.out_events],
-            [receipt.in_bytes, receipt.out_bytes],
-            [receipt.in_head.clone(), receipt.out_head.clone()],
+            [r.in_events, r.out_events],
+            [r.in_bytes, r.out_bytes],
+            [r.in_head.clone(), r.out_head.clone()],
         );
         Waiting {
             checked: StreamReceipt {
@@ -459,7 +478,7 @@ fn track(checker: Option<&Arc<Mutex<Checker>>>, f: impl FnOnce(&mut Checker)) {
 
 /// The Buffers of the request: the handshake, then the payloads. Empty payloads are not
 /// sent (a receiver drops a part with no bytes).
-pub fn request_buffers(handshake: &TokenMessage, payloads: &[Vec<u8>]) -> Vec<Buffer> {
+pub fn request_buffers(handshake: &TunnelRequest, payloads: &[Vec<u8>]) -> Vec<Buffer> {
     let mut out: Vec<Buffer> =
         serialize_part(&Part::new(HANDSHAKE, handshake.encode_to_vec())).collect();
     for payload in payloads {
@@ -512,7 +531,7 @@ fn status(e: tonic::Status) -> WireError {
 /// The call. Gives true if it ended because the reader went away (a cancel).
 async fn run(
     channel: tonic::transport::Channel,
-    handshake: TokenMessage,
+    handshake: TunnelRequest,
     mut to_rx: mpsc::Receiver<Vec<u8>>,
     from_tx: &mpsc::Sender<Result<Vec<u8>, WireError>>,
     checker: Option<&Arc<Mutex<Checker>>>,
@@ -619,13 +638,13 @@ async fn forward(
                 }
             }
             RECEIPT => {
-                let ready = match ExecutionReceipt::decode(part.data.as_slice()) {
+                let ready = match Signed::decode(part.data.as_slice()) {
                     Ok(r) => match checker {
                         Some(checker) => lock(checker).check(r),
                         None => vec![],
                     },
                     Err(e) => vec![StreamReceipt {
-                        receipt: ExecutionReceipt::default(),
+                        receipt: Signed::default(),
                         problems: vec![format!("cannot read a receipt: {e}")],
                         ordering: vec![],
                         sent_mismatch: false,
@@ -647,7 +666,8 @@ mod tests {
     #[test]
     fn the_handshake_comes_first_then_the_payloads_at_index_0() {
         let handshake = handshake("tok", 8080);
-        assert!(handshake.receipts);
+        assert_eq!(handshake.policies.len(), 1);
+        assert_eq!(handshake.port, 8080);
         let big = vec![7u8; MAX_PAYLOAD + 10];
         let buffers = request_buffers(
             &handshake,
@@ -659,7 +679,7 @@ mod tests {
             .collect();
         // The empty payload is not sent; the big one is two Buffers.
         assert_eq!(indices, vec![1, 0, 0, 0]);
-        let first = TokenMessage::decode(buffers[0].chunk.as_deref().unwrap()).unwrap();
+        let first = TunnelRequest::decode(buffers[0].chunk.as_deref().unwrap()).unwrap();
         assert_eq!(first, handshake);
         assert!(buffers.iter().all(|b| b.separator == Some(true)));
         assert_eq!(buffers[3].chunk.as_ref().unwrap().len(), 10);
@@ -668,7 +688,7 @@ mod tests {
     fn waiting_for(chain: &Chain, in_chain: &Chain) -> Waiting {
         Waiting {
             checked: StreamReceipt {
-                receipt: ExecutionReceipt::default(),
+                receipt: Signed::default(),
                 problems: vec![],
                 ordering: vec![],
                 sent_mismatch: false,

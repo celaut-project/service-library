@@ -1,10 +1,9 @@
 //! `Observe`: the live events of an instance that this service started (metrics, traffic,
 //! notices), as a stream.
 
-use bee_rpc::frame::{ParseOptions, Parser, Part};
-use celaut_proto::celaut::{ObserveEvent, ObserveRequest};
-use prost::Message;
+use celaut_proto::celaut::observe::{ObserveEvent, ObserveRequest};
 use tokio::sync::mpsc;
+use tonic::codegen::http::uri::PathAndQuery;
 
 use crate::gateway::Gateway;
 use crate::Error;
@@ -14,7 +13,8 @@ use crate::Error;
 pub struct ObserveOptions {
     /// One event for each packet. It can be a lot of events.
     pub packets: bool,
-    /// The checkpoints of the execution receipt, as events of kind `receipt`.
+    /// The checkpoints of the execution receipt, as events of kind `receipt`: each one a
+    /// `Signed` `celaut.observe.ObserveCheckpoint` (see [`crate::receipt::read`]).
     pub receipts: bool,
 }
 
@@ -26,73 +26,49 @@ pub struct Observation {
     pub events: mpsc::Receiver<Result<ObserveEvent, Error>>,
 }
 
-/// The request of `Observe`.
-pub fn observe_parts(token: &str, options: ObserveOptions) -> Vec<Part> {
-    let request = ObserveRequest {
+/// The request of `Watch` for the instance `token`.
+pub fn observe_request(token: &str, options: ObserveOptions) -> ObserveRequest {
+    ObserveRequest {
         instance_id: token.to_string(),
         include_packets: options.packets,
         include_receipts: options.receipts,
-    };
-    vec![Part::new(1, request.encode_to_vec())]
+    }
 }
 
 impl Gateway {
-    /// Observe the instance `token`, a local instance of the node. If the observation does
-    /// not start, the first event is one notice that tells why. The stream stops when the
-    /// instance stops.
+    /// Observe the instance `token`, a local instance of the node: `celaut.observe.Observe/Watch`.
+    ///
+    /// The observation is an extension of a node (`contract/extensions/observe.proto`): a
+    /// plain gRPC service with a stream of `ObserveEvent`, with no bee-rpc (nodo
+    /// `src/gateway/extension_services.py` `ObserveService`). A node that does not serve
+    /// it answers `UNIMPLEMENTED`.
     pub async fn observe(
         &self,
         token: &str,
         options: ObserveOptions,
     ) -> Result<Observation, Error> {
-        let call_options = bee_rpc::grpc::CallOptions {
-            parse: ParseOptions::accepting([1]),
-            block_skip: false,
-            // The deadline of a call is also the life of the observation: it lasts as long as
-            // the instance does.
-            timeout: None,
-        };
-        let mut response = bee_rpc::grpc::call_raw(
-            self.channel(),
-            "/celaut.Gateway/Observe",
-            observe_parts(token, options),
-            call_options,
-        )
-        .await
-        .map_err(|e| Self::failed("observing an instance", 1, e))?;
+        let operation = "observing an instance";
+        let mut client = self.typed_client(operation).await?;
+        let mut response = client
+            .server_streaming(
+                tonic::Request::new(observe_request(token, options)),
+                PathAndQuery::from_static("/celaut.observe.Observe/Watch"),
+                tonic_prost::ProstCodec::<ObserveRequest, ObserveEvent>::default(),
+            )
+            .await
+            .map_err(|status| Self::failed_status(operation, status))?
+            .into_inner();
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
-            let mut parser = Parser::new(ParseOptions::accepting([1]));
             loop {
-                let buffer = match response.next().await {
-                    Ok(Some(buffer)) => buffer,
+                let event = match response.message().await {
+                    Ok(Some(event)) => Ok(event),
                     Ok(None) => return,
-                    Err(e) => {
-                        let _ = tx
-                            .send(Err(Self::failed("observing an instance", 1, e)))
-                            .await;
-                        return;
-                    }
+                    Err(status) => Err(Self::failed_status(operation, status)),
                 };
-                let parts = match parser.push(buffer) {
-                    Ok(parts) => parts,
-                    Err(e) => {
-                        let _ = tx
-                            .send(Err(Error::Protocol(format!(
-                                "the events do not parse: {e}"
-                            ))))
-                            .await;
-                        return;
-                    }
-                };
-                for part in parts.into_iter().filter(|p| p.index == 1) {
-                    let event = ObserveEvent::decode(part.data.as_slice())
-                        .map_err(|e| Error::Protocol(format!("the event does not decode: {e}")));
-                    let failed = event.is_err();
-                    // A reader that went away ends the task.
-                    if tx.send(event).await.is_err() || failed {
-                        return;
-                    }
+                let failed = event.is_err();
+                if tx.send(event).await.is_err() || failed {
+                    return;
                 }
             }
         });
@@ -106,16 +82,13 @@ mod tests {
 
     #[test]
     fn the_request_names_the_instance_and_what_to_send() {
-        let parts = observe_parts(
+        let request = observe_request(
             "tok",
             ObserveOptions {
                 packets: true,
                 receipts: false,
             },
         );
-        assert_eq!(parts.len(), 1);
-        assert_eq!(parts[0].index, 1);
-        let request = ObserveRequest::decode(parts[0].data.as_slice()).unwrap();
         assert_eq!(request.instance_id, "tok");
         assert!(request.include_packets);
         assert!(!request.include_receipts);

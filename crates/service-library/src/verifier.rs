@@ -36,9 +36,9 @@
 //! to show one ([`Finding::StatementRefused`], which can hide a death with MU kept), and it
 //! can delete old movements (its retention, [`InstanceReport::gap`]). The identity of the
 //! node is the `peer_id` that the service pinned ([`crate::gateway::Gateway::with_peer_id`]);
-//! without it the verifier takes the `public_key` that the node gives about itself, which
-//! proves that the statements are consistent with that key and nothing more
-//! ([`Verifier::identity_pinned`]).
+//! without it the verifier takes the signer of the signed `Peer` that the node gives about
+//! itself ([`crate::peer::verify`]; an unsigned `Peer` is refused), which proves that the
+//! statements are consistent with that key and nothing more ([`Verifier::identity_pinned`]).
 
 use std::collections::HashMap;
 
@@ -285,11 +285,9 @@ pub enum VerifierError {
     /// verifier cannot know what a read costs, and it does not read.
     #[error("the node does not advertise the rates of a statement read")]
     NoRates,
-    /// The node does not give a `public_key` and none was pinned.
-    #[error("the node gave no public key and no peer_id was pinned")]
-    NoIdentity,
-    /// The `Peer` of the node carries a signature that does not verify ([`crate::peer::verify`]):
-    /// its rates and its key are not what the node signed.
+    /// The `Peer` of the node is not a `Signed` Peer whose signature verifies
+    /// ([`crate::peer::verify`]): no signature, or one that does not verify. Its rates and its
+    /// key are not what the node signed, and they are not read.
     #[error("the signed peer info of the node does not verify: {0}")]
     BadPeer(crate::peer::PeerFault),
     /// The `peer_id` that the service pinned is not the key that the node advertises.
@@ -351,28 +349,23 @@ fn now() -> i64 {
 impl Verifier {
     /// A verifier on `gateway`. It asks the node for its rates and its public key (free).
     /// If the gateway has a pinned `peer_id` ([`Gateway::with_peer_id`]) the node must
-    /// advertise that key; else the verifier takes the key that the node advertises.
+    /// advertise that key; else the verifier takes the signer of the signed `Peer` of the node.
     pub async fn connect(gateway: Gateway, config: VerifierConfig) -> Result<Self, VerifierError> {
-        let peer = gateway.peer_info().await?;
-        // A node signs its `Peer`: a signature that does not verify is a forgery or a bug, and
-        // the rates and the key in it cannot be trusted. A `Peer` with no signature is read as
-        // before (the key is then only what the node says, unless the service pinned it).
-        if !peer.signature.is_empty() {
-            crate::peer::verify(&peer).map_err(VerifierError::BadPeer)?;
-        }
+        let signed = gateway.signed_peer_info().await?;
+        // A node gives its `Peer` in a `Signed` that verifies (nodo `manager.open_peer`), with
+        // no fallback: a `Peer` with no signature, or with one that does not verify, is
+        // refused, and its rates and its key are not read.
+        let (advertised, peer) = crate::peer::verify(&signed).map_err(VerifierError::BadPeer)?;
         let rates = Rates::from_peer(&peer).ok_or(VerifierError::NoRates)?;
         let (peer_id, pinned) = match gateway.peer_id() {
-            Some(pinned) => {
-                if !peer.public_key.is_empty() && peer.public_key != pinned {
-                    return Err(VerifierError::IdentityMismatch {
-                        pinned: pinned.to_string(),
-                        advertised: peer.public_key,
-                    });
-                }
-                (pinned.to_string(), true)
+            Some(pinned) if advertised != pinned => {
+                return Err(VerifierError::IdentityMismatch {
+                    pinned: pinned.to_string(),
+                    advertised,
+                });
             }
-            None if peer.public_key.is_empty() => return Err(VerifierError::NoIdentity),
-            None => (peer.public_key, false),
+            Some(pinned) => (pinned.to_string(), true),
+            None => (advertised, false),
         };
         Ok(Verifier {
             gateway,

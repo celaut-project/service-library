@@ -1,106 +1,68 @@
-//! The off-chain reputation proof of a node (`ReputationProof`, nodo#652 and #677;
+//! The off-chain reputation proof of a node (`ReputationProof`, nodo#652, #677 and #699;
 //! `nodo:src/reputation_system/offchain_proof.py` and `fault_proofs.py`).
 //!
-//! A proof holds opinions about nodes, signed with the identity key of the publisher, which
-//! is the id of the proof. It has a proof of work, `pow_nonce`. The signature covers
-//! `celaut-reputation-proof:<publisher>|<proof_digest>`, and `proof_digest` covers every
-//! field but the signature, from a canonical text and never from the protobuf bytes:
+//! A proof holds opinions about nodes. The node signs it in a `Signed` with its identity
+//! key: the signer is the publisher, and its `peer_id` is the id of the proof. It has a
+//! proof of work, `pow_nonce`, which the signature covers: the work is the number of
+//! leading zero bits of the Blake2b-256 of the signed bytes (`Signed.body`,
+//! [`work_digest`]).
 //!
-//! ```text
-//! base   = blake2b_256( publisher | canonical_scheme | ts | opinion/opinion/... | pointer/pointer/... )
-//! digest = blake2b_256( base | pow_nonce )
-//! ```
-//!
-//! The nonce is the last part, so a node that looks for one hashes the base once. An opinion
-//! is `hex(type)~hex(object)~amount~positive~hex(content)~evidence`, where `evidence` is the
-//! digest of its `FaultEvidence` ([`evidence_digest`]) or empty. The pointers are the sorted
-//! [`crate::peer::canonical_contract`] of each `ledger_proofs`. The work is the number of
-//! leading zero bits of the digest ([`pow_bits`]).
+//! A fault report is an opinion whose `content` is a serialized `FaultEvidence`: the
+//! descriptor of the reason and the `Signed` messages of the accused.
 //!
 //! This module checks the signature and the work. It does not check the fault that an
-//! evidence names, or the attestation of a ledger pointer: those are judgements of a node.
+//! evidence names: that is a judgement of a node.
 
-use celaut_proto::celaut::{FaultEvidence, ReputationOpinion, ReputationProof};
+use blake2::digest::consts::U32;
+use blake2::{Blake2b, Digest};
+use celaut_proto::celaut::{FaultEvidence, ReputationProof, Signed};
+use prost::Message;
 
-use crate::peer::canonical_contract;
-use crate::receipt::{blake2b_256_hex, canonical_scheme, hex_text, receipt_digest, scheme_is_ours};
+use crate::schema::Schema;
 use crate::signing;
-use crate::statement::statement_digest;
-
-/// The prefix of the signed text (`node_identity._REPUTATION_PROOF_PREFIX`).
-pub const PREFIX: &str = "celaut-reputation-proof:";
 
 /// The most bits of work that a node looks for (`MAX_POW_BITS`).
 pub const MAX_POW_BITS: u32 = 32;
 
-fn escape(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('|', "\\|")
+fn blake2b_256(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Blake2b::<U32>::new();
+    hasher.update(data);
+    hasher.finalize().into()
 }
 
-/// The digest of a `FaultEvidence` (`fault_proofs.digest`): the reason and the accused, with
-/// `|` and `\` escaped, then the digest of each statement and of each receipt, in order,
-/// joined by `|`.
+/// The digest of a `FaultEvidence` (`fault_proofs.digest`): Blake2b-256 hex of its
+/// canonical encoding. The signed messages are bytes that do not change, so two copies of
+/// the same evidence have the same digest.
+///
+/// This is for an evidence that was built here. An evidence that came as bytes (the
+/// `content` of an opinion) is read with [`read_evidence`], which refuses fields that this
+/// library does not know.
+///
+/// The writer of each `Signed` message selects its bibliography and may leave it out
+/// (REASON 2.9, as a Peer, nodo#702). The digest is over the bytes as given, so an evidence
+/// whose messages carry the whole bibliography and one whose messages were signed with none
+/// are two evidences with two digests, and both are proven the same way. A message whose
+/// bibliography was taken out after it was signed does not verify
+/// ([`signing::SignedFault::NotVerifiable`]): nodo `fault_proofs.check` proves nothing with it.
 pub fn evidence_digest(e: &FaultEvidence) -> String {
-    let mut parts = vec![escape(&e.reason), escape(&e.accused)];
-    parts.extend(e.statements.iter().map(statement_digest));
-    parts.extend(e.receipts.iter().map(receipt_digest));
-    blake2b_256_hex(parts.join("|").as_bytes())
+    hex::encode(blake2b_256(&e.encode_to_vec()))
 }
 
-fn opinion_text(o: &ReputationOpinion) -> String {
-    let evidence = o.evidence.as_ref().map(evidence_digest).unwrap_or_default();
-    [
-        hex_text(&o.r#type),
-        hex_text(&o.object),
-        o.amount.to_string(),
-        if o.positive { "1" } else { "0" }.to_string(),
-        hex::encode(&o.content),
-        evidence,
-    ]
-    .join("~")
+/// A `FaultEvidence` from its bytes (the `content` of a fault report) and its digest
+/// ([`evidence_digest`], `fault_proofs.digest`). nodo digests the encoding of the evidence
+/// that it parsed, with the fields that it does not know; prost drops them, so an evidence
+/// with such a field is refused ([`signing::ExactFault::NotCanonical`]), not digested
+/// differently.
+pub fn read_evidence(bytes: &[u8]) -> Result<(FaultEvidence, String), signing::ExactFault> {
+    let evidence = signing::decode_exact::<FaultEvidence>(bytes)?;
+    Ok((evidence, hex::encode(blake2b_256(bytes))))
 }
 
-/// The base of the digest: every field but the nonce and the signature (`pow_base`).
-pub fn pow_base(p: &ReputationProof) -> String {
-    let scheme = p
-        .signature_scheme
-        .as_ref()
-        .map(canonical_scheme)
-        .unwrap_or_default();
-    let opinions = p
-        .opinions
-        .iter()
-        .map(opinion_text)
-        .collect::<Vec<_>>()
-        .join("/");
-    let mut pointers: Vec<String> = p.ledger_proofs.iter().map(canonical_contract).collect();
-    pointers.sort();
-    let text = [
-        p.publisher.clone(),
-        scheme,
-        p.ts.to_string(),
-        opinions,
-        pointers.join("/"),
-    ]
-    .join("|");
-    blake2b_256_hex(text.as_bytes())
-}
-
-fn pow_hash(base: &str, nonce: u64) -> String {
-    blake2b_256_hex(format!("{base}|{nonce}").as_bytes())
-}
-
-/// Blake2b-256 hex of `base|pow_nonce`: it covers every field but the signature
-/// (`proof_digest`).
-pub fn proof_digest(p: &ReputationProof) -> String {
-    pow_hash(&pow_base(p), p.pow_nonce)
-}
-
-/// The number of leading zero bits of a digest in hex.
-pub fn zero_bits(digest: &str) -> u32 {
+/// The number of leading zero bits of `raw` (`offchain_proof.zero_bits`).
+pub fn zero_bits(raw: &[u8]) -> u32 {
     let mut bits = 0;
-    for b in hex::decode(digest).unwrap_or_default() {
-        if b == 0 {
+    for b in raw {
+        if *b == 0 {
             bits += 8;
         } else {
             return bits + b.leading_zeros();
@@ -109,46 +71,96 @@ pub fn zero_bits(digest: &str) -> u32 {
     bits
 }
 
-/// The work of `p`: the leading zero bits of its digest (`pow_bits`).
-pub fn pow_bits(p: &ReputationProof) -> u32 {
-    zero_bits(&proof_digest(p))
+/// The hash of the signed bytes whose leading zero bits are the work of a proof
+/// (`offchain_proof.work_digest`): Blake2b-256 of the exact bytes of `Signed.body`.
+pub fn work_digest(body: &[u8]) -> [u8; 32] {
+    blake2b_256(body)
 }
 
-/// Look for a `pow_nonce` that gives `p` at least `bits` of work, from 0, and set it
-/// (`mine`). A node does it before it signs. `bits` is at most [`MAX_POW_BITS`].
-pub fn mine(p: &mut ReputationProof, bits: u32) {
-    let base = pow_base(p);
+/// The work of a proof: the leading zero bits of [`work_digest`] of its signed bytes
+/// (`offchain_proof.pow_bits`).
+pub fn pow_bits(signed: &Signed) -> u32 {
+    zero_bits(&work_digest(&signed.body))
+}
+
+/// The publisher and the `ReputationProof` of `signed`, if it verifies
+/// (`offchain_proof.read` with `verify`).
+pub fn verify(signed: &Signed) -> Option<(String, ReputationProof)> {
+    let (opened, proof) = signing::open_content::<ReputationProof>(signed)?;
+    Some((opened.signer, proof))
+}
+
+/// `proof` in a `Signed` by the Ed25519 key of `seed`, with a `pow_nonce` that gives at
+/// least `bits` of work from 0 (`offchain_proof.mine` and `sign`). `bits` is at most
+/// [`MAX_POW_BITS`]. A service never signs a proof: this is for tests and tools.
+pub fn sign_with_seed(
+    proof: &ReputationProof,
+    bits: u32,
+    seed: &[u8; 32],
+) -> Result<Signed, String> {
+    let mut proof = proof.clone();
+    let mut body = signing::body_with_seed(seed, ReputationProof::TYPE, Vec::new())?;
     let mut nonce = 0u64;
-    while zero_bits(&pow_hash(&base, nonce)) < bits.min(MAX_POW_BITS) {
+    let raw = loop {
+        proof.pow_nonce = nonce;
+        body.content = proof.encode_to_vec();
+        let raw = body.encode_to_vec();
+        if zero_bits(&work_digest(&raw)) >= bits.min(MAX_POW_BITS) {
+            break raw;
+        }
         nonce += 1;
+    };
+    signing::sign_body(seed, raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use celaut_proto::celaut::Descriptor;
+
+    fn evidence() -> FaultEvidence {
+        FaultEvidence {
+            reason: Some(Descriptor {
+                tags: vec!["fault".to_string()],
+                prose: String::new(),
+                formal: b"name=fault".to_vec(),
+            }),
+            evidence: vec![signing::seal(&[7; 32], "celaut.Peer", b"message".to_vec()).unwrap()],
+        }
     }
-    p.pow_nonce = nonce;
-}
 
-/// The text that a node signs for a proof (`node_identity.reputation_proof_payload`).
-pub fn signed_text(publisher: &str, digest: &str) -> String {
-    format!("{PREFIX}{publisher}|{digest}")
-}
+    #[test]
+    fn an_evidence_read_from_its_bytes_has_the_digest_of_those_bytes() {
+        let bytes = evidence().encode_to_vec();
+        let (read, digest) = read_evidence(&bytes).unwrap();
+        assert_eq!(read, evidence());
+        assert_eq!(digest, evidence_digest(&evidence()));
+    }
 
-/// Whether `proof.publisher` signed exactly this proof, in the Ed25519 scheme
-/// (`offchain_proof.verify`). The signature must be in lowercase.
-pub fn verify(p: &ReputationProof) -> bool {
-    scheme_is_ours(p.signature_scheme.as_ref())
-        && !p.signature.is_empty()
-        && signing::verifies(
-            &p.publisher,
-            &signed_text(&p.publisher, &proof_digest(p)),
-            &p.signature,
-        )
-}
-
-/// Sign `p` in place with the Ed25519 key of `seed`, as a node does (`offchain_proof.sign`):
-/// it sets `publisher`, the scheme of a receipt and the signature, which covers `pow_nonce`
-/// (set it first, with [`mine`]). A service never signs a proof: this is for tests and tools.
-pub fn sign_with_seed(p: &mut ReputationProof, seed: &[u8; 32]) -> Result<(), String> {
-    p.publisher = signing::sign(seed, "")?.0;
-    p.signature_scheme = Some(crate::receipt::receipt_scheme());
-    let text = signed_text(&p.publisher, &proof_digest(p));
-    p.signature = signing::sign(seed, &text)?.1;
-    Ok(())
+    #[test]
+    fn an_evidence_with_a_field_that_this_library_does_not_know_is_refused() {
+        // Field 2 is not in `FaultEvidence`: nodo digests it, prost drops it.
+        let mut bytes = evidence().encode_to_vec();
+        bytes.extend([0x10, 0x01]);
+        assert_eq!(
+            read_evidence(&bytes),
+            Err(signing::ExactFault::NotCanonical)
+        );
+        // Field 4 (bytes) of a `Signed` inside it.
+        let mut signed = evidence().evidence[0].encode_to_vec();
+        signed.extend([0x22, 0x01, 0x00]);
+        let mut bytes = FaultEvidence {
+            evidence: vec![],
+            ..evidence()
+        }
+        .encode_to_vec();
+        prost::encoding::encode_key(3, prost::encoding::WireType::LengthDelimited, &mut bytes);
+        prost::encoding::encode_varint(signed.len() as u64, &mut bytes);
+        bytes.extend(signed);
+        assert_eq!(
+            read_evidence(&bytes),
+            Err(signing::ExactFault::NotCanonical)
+        );
+        assert_eq!(read_evidence(b"\xff"), Err(signing::ExactFault::NotParsed));
+    }
 }

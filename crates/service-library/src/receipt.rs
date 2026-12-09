@@ -1,54 +1,54 @@
 //! Execution receipts (nodo#419, `nodo:docs/EXECUTION_RECEIPTS.md`): what a node signs
 //! about one execution that it runs. The client keeps them as evidence against the node.
 //!
-//! A receipt is an `ExecutionReceipt` of one of three kinds:
+//! A receipt is a `Signed` (REASON 6.2) of one of these messages:
 //!
-//! - `start`: in the answer of `StartService`. It names the service, a salted digest of
-//!   the environment variables that the service got, and what the start charged.
-//! - `checkpoint`: on a `ServiceTunnel` stream (index 2), from time to time. It gives the
-//!   counters and two hash chains of the stream: the messages into the instance, and the
-//!   messages out of it.
-//! - `close`: the last checkpoint of a stream. The node sends it when the stream stops
-//!   normally. A stream that the caller cancels gets no close, and that is not a fault.
+//! - `celaut.StartReceipt`: in `ServiceInstance.receipt`. It names the service, a salted
+//!   digest of the environment variables that the service got, what the start charged,
+//!   and what the node reserved.
+//! - `celaut.TunnelCheckpoint`: on a `ServiceTunnel` stream (index 2), from time to time.
+//!   It gives the counters and two hash chains of the stream: the messages into the
+//!   instance, and the messages out of it. The last one of a stream has `close`. A stream
+//!   that the caller cancels gets no close, and that is not a fault.
 //!
-//! This is a port of `nodo:src/identity/execution_receipt.py`. Each encoding must give
-//! the same bytes as the Python code: the tests of this module use the vectors of
-//! `nodo:tests/identity/test_execution_receipt.py` (key `000102..1f`).
+//! The checkpoints of `Observe` (`celaut.observe.ObserveCheckpoint`) are in an extension
+//! that this library does not read yet.
 //!
-//! The node signs the UTF-8 of `celaut-execution-receipt:<peer_id>|<receipt_digest>`
-//! with its identity key (Ed25519). `receipt_digest` is Blake2b-256 over a canonical
-//! text that is made field by field ([`canonical_receipt`]), never over the protobuf
-//! bytes. Every free text is the lowercase hex of its UTF-8, every number is decimal,
-//! and every hash is lowercase hex. [`problems`] refuses a hash field that is not hex,
-//! so no field can contain the `|` between the fields.
+//! This is a port of `nodo:src/identity/execution_receipt.py`. The node signs the exact
+//! bytes of a `Signed.Body` ([`crate::signing`]); the canonical text of the environment
+//! variables ([`envs_digest`]) and the step of a chain ([`chain_link`]) are the texts of
+//! the celaut-gateway layer. Every hash of a receipt is Blake2b-256, and its `Hash.type`
+//! is the digest of the empty input.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use blake2::digest::consts::U32;
 use blake2::{Blake2b, Digest};
-use celaut_proto::celaut::peer::signature_scheme::Protocol as SchemeComponent;
-use celaut_proto::celaut::peer::SignatureScheme;
-use celaut_proto::celaut::{BytesKeyValue, ExecutionReceipt};
-use ring::signature::{UnparsedPublicKey, ED25519};
+use celaut_proto::celaut::observe::ObserveCheckpoint;
+use celaut_proto::celaut::{BytesKeyValue, Hash, Signed, StartReceipt, TunnelCheckpoint};
 
-/// The prefix of the signed text (`node_identity._RECEIPT_PREFIX`).
-pub const PREFIX: &str = "celaut-execution-receipt:";
+use crate::schema::Schema;
 
+/// The names of the kinds of a receipt, for a reader (not fields of the wire).
 pub const KIND_START: &str = "start";
 pub const KIND_CHECKPOINT: &str = "checkpoint";
 pub const KIND_CLOSE: &str = "close";
-const KINDS: [&str; 3] = [KIND_START, KIND_CHECKPOINT, KIND_CLOSE];
 
+/// The plane of a checkpoint of a tunnel.
 pub const PLANE_TUNNEL: &str = "tunnel";
+/// The plane of a checkpoint of an `Observe` stream.
 pub const PLANE_OBSERVE: &str = "observe";
-const PLANES: [&str; 2] = [PLANE_TUNNEL, PLANE_OBSERVE];
 
-/// All the billed bytes of one tunnel, and nothing else of the instance.
+/// All the billed bytes of one tunnel, and nothing else of the instance. A
+/// `TunnelCheckpoint` has no coverage field: a tunnel always covers this.
 pub const COVERAGE_CLIENT_TUNNEL: &str = "client-tunnel";
-/// The packets of the instance that the capture of the node got.
+/// An `Observe` stream that sees each packet of the instance (`capture_mode` `pcap`).
 pub const COVERAGE_TAP: &str = "instance-tap";
-/// Counts and lengths only.
+/// An `Observe` stream that sees only the counters of the instance.
 pub const COVERAGE_COUNTERS: &str = "counters-only";
+/// The coverages of a checkpoint of an `Observe` stream
+/// (`execution_receipt.PLANE_COVERAGES[PLANE_OBSERVE]`).
+pub const OBSERVE_COVERAGES: [&str; 2] = [COVERAGE_TAP, COVERAGE_COUNTERS];
 
 /// The chain of the messages into the instance (from the caller to the service).
 pub const DIRECTION_IN: &str = "in";
@@ -62,17 +62,14 @@ pub const CHAIN_GENESIS: &str = "00000000000000000000000000000000000000000000000
 /// service. It names the instance; it is not a variable of the service.
 pub const RESERVED_ENV: &str = "__nodo_instance_name";
 
-/// The `formal` of the one component of the signature scheme of nodo
-/// (`node_identity.SIGNATURE_SCHEME_COMPONENTS`).
-pub const ED25519_FORMAL: &str = "algorithm=eddsa\ncontext=none\ncurve=edwards25519\nmessage=as-given\nprehash=none\nprivate_key_bytes=32\npublic_key_bytes=32\npublic_key_encoding=hex-lowercase\nsignature_bytes=64\nsignature_encoding=hex-lowercase\nsignature_layout=R||S\nspec=RFC8032\nvariant=pure\nverification=RFC8032-5.1.7";
-
 /// The length of `envs_salt` (`execution_receipt.ENVS_SALT_BYTES`). A verifier refuses
 /// another length: nothing separates the salt from the canonical text.
 pub const ENVS_SALT_BYTES: usize = 16;
 
+/// The length of the `session` of a checkpoint (`execution_receipt.SESSION_BYTES`).
+pub const SESSION_BYTES: usize = 16;
+
 const DIGEST_HEX_LEN: usize = 64;
-/// Ed25519: 64 bytes, in lowercase hex.
-const SIGNATURE_HEX_LEN: usize = 128;
 
 fn blake2b_256(data: &[u8]) -> [u8; 32] {
     let mut hasher = Blake2b::<U32>::new();
@@ -203,23 +200,6 @@ pub fn envs_digest(
     blake2b_256_hex(&data)
 }
 
-/// `envs_match`: whether `envs` is the map that the `start` receipt `r` names.
-///
-/// `salt` defaults to the `envs_salt` of the receipt. A salt of another length than
-/// [`ENVS_SALT_BYTES`] never matches. This only compares the digest: check the
-/// signature with [`verify`].
-pub fn envs_match(
-    r: &ExecutionReceipt,
-    envs: &BTreeMap<String, Vec<u8>>,
-    origins: &BTreeMap<String, Origin>,
-    salt: Option<&[u8]>,
-) -> bool {
-    let salt = salt.unwrap_or(&r.envs_salt);
-    r.kind == KIND_START
-        && salt.len() == ENVS_SALT_BYTES
-        && envs_digest(envs, salt, origins) == r.envs_digest
-}
-
 /// The Blake2b-256 of one payload, in hex.
 pub fn payload_digest(payload: &[u8]) -> String {
     blake2b_256_hex(payload)
@@ -275,368 +255,365 @@ pub fn replay_chain<'a>(payloads: impl IntoIterator<Item = &'a [u8]>, direction:
     chain
 }
 
-/// The scheme as the digest of a Peer encodes it:
-/// `";".join(sorted(hex(formal) "~" ",".join(sorted(tags)) "~" prose))`.
-pub fn canonical_scheme(scheme: &SignatureScheme) -> String {
-    let mut parts: Vec<String> = scheme
-        .components
-        .iter()
-        .map(|c| {
-            let mut tags = c.tags.clone();
-            tags.sort();
-            format!("{}~{}~{}", hex::encode(&c.formal), tags.join(","), c.prose)
-        })
-        .collect();
-    parts.sort();
-    parts.join(";")
-}
-
-/// The scheme that a receipt of nodo carries: the Ed25519 component, without the prose.
-pub fn receipt_scheme() -> SignatureScheme {
-    SignatureScheme {
-        components: vec![SchemeComponent {
-            tags: vec!["ed25519".to_string()],
-            prose: String::new(),
-            formal: ED25519_FORMAL.as_bytes().to_vec(),
-        }],
+/// The value of a Blake2b-256 `Hash` in lowercase hex; empty for another type or length
+/// (`execution_receipt.hash_hex`).
+pub fn hash_hex(value: &Option<Hash>) -> String {
+    match value {
+        Some(h) if h.r#type == blake2b_256(b"") && h.value.len() == 32 => hex::encode(&h.value),
+        _ => String::new(),
     }
 }
 
-/// One component that names the Ed25519 component of nodo (`same_component`): the
-/// `formal` decides if it has one, else the tag `ed25519`.
-pub(crate) fn scheme_is_ours(scheme: Option<&SignatureScheme>) -> bool {
-    let Some(scheme) = scheme else {
-        return false;
-    };
-    let [component] = scheme.components.as_slice() else {
-        return false;
-    };
-    if !component.formal.is_empty() {
-        return component.formal == ED25519_FORMAL.as_bytes();
-    }
-    component.tags.iter().any(|t| t == "ed25519")
+/// Blake2b-256 of the signed bytes (`Signed.body`), lowercase hex: one receipt, one digest
+/// (`execution_receipt.receipt_digest`).
+pub fn receipt_digest(receipt: &Signed) -> String {
+    blake2b_256_hex(&receipt.body)
 }
 
-/// The text that [`receipt_digest`] hashes: every field but `envs_salt` and
-/// `signature`, in the order of the numbers of the fields in `celaut.proto`, joined by `|`
-/// (`execution_receipt.canonical_receipt` of nodo):
-///
-/// ```text
-/// hex(kind) | peer_id | blake2b_256(UTF-8(canonical_scheme(signature_scheme))) | ts
-/// | execution_name
-/// | hex(service_id.type) ~ hex(service_id.value) | envs_digest | hex(initial_mu.n)
-/// | cpu_period | cpu_quota | mem_limit | disk_space | kernel | hex(device)/hex(device)...
-/// | hex(plane) | session | hex(slot) | seq
-/// | in_events | in_bytes | in_head | out_events | out_bytes | out_head
-/// | hex(mu_charged.n) | hex(coverage) | hex(capture_mode) | hex(degraded_reason)
-/// ```
-///
-/// The five numbers and the kernel are what a `start` receipt says that the node
-/// reserved; they are `0` or empty in the other kinds. `devices` is sorted ([`problems`]
-/// refuses another order), each chip in hex, joined by `/`.
-pub fn canonical_receipt(r: &ExecutionReceipt) -> String {
-    let (service_type, service_value) = r
-        .service_id
-        .as_ref()
-        .map(|s| (hex::encode(&s.r#type), hex::encode(&s.value)))
-        .unwrap_or_default();
-    let amount = |a: &Option<celaut_proto::celaut::Amount>| {
-        hex_text(a.as_ref().map(|a| a.n.as_str()).unwrap_or(""))
-    };
-    let scheme = r
-        .signature_scheme
-        .as_ref()
-        .map(canonical_scheme)
-        .unwrap_or_default();
+/// The three messages that a receipt can hold. The `context` of the body names
+/// the type ([`type_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiptType {
+    /// `celaut.StartReceipt`: `ServiceInstance.receipt`.
+    Start,
+    /// `celaut.TunnelCheckpoint`: index 2 of `ServiceTunnel`.
+    Tunnel,
+    /// `celaut.observe.ObserveCheckpoint`: an event of kind `receipt` of an `Observe` stream.
+    Observe,
+}
+
+impl ReceiptType {
+    /// The full name of the type of the content (`execution_receipt.START_TYPE`,
+    /// `TUNNEL_TYPE`, `OBSERVE_TYPE`).
+    pub fn type_name(self) -> &'static str {
+        match self {
+            ReceiptType::Start => StartReceipt::TYPE,
+            ReceiptType::Tunnel => TunnelCheckpoint::TYPE,
+            ReceiptType::Observe => ObserveCheckpoint::TYPE,
+        }
+    }
+}
+
+/// The type of a receipt whose body is `body`: the one whose schema is its `context`
+/// (`execution_receipt._type_of`). `None` for another context.
+fn type_of_body(body: &celaut_proto::celaut::signed::Body) -> Option<ReceiptType> {
     [
-        hex_text(&r.kind),
-        r.peer_id.clone(),
-        blake2b_256_hex(scheme.as_bytes()),
-        r.ts.to_string(),
-        r.execution_name.clone(),
-        format!("{service_type}~{service_value}"),
-        r.envs_digest.clone(),
-        amount(&r.initial_mu),
-        r.cpu_period.to_string(),
-        r.cpu_quota.to_string(),
-        r.mem_limit.to_string(),
-        r.disk_space.to_string(),
-        r.kernel.clone(),
-        r.devices
-            .iter()
-            .map(|d| hex_text(d))
-            .collect::<Vec<_>>()
-            .join("/"),
-        hex_text(&r.plane),
-        r.session.clone(),
-        hex_text(&r.slot),
-        r.seq.to_string(),
-        r.in_events.to_string(),
-        r.in_bytes.to_string(),
-        r.in_head.clone(),
-        r.out_events.to_string(),
-        r.out_bytes.to_string(),
-        r.out_head.clone(),
-        amount(&r.mu_charged),
-        hex_text(&r.coverage),
-        hex_text(&r.capture_mode),
-        hex_text(&r.degraded_reason),
+        ReceiptType::Start,
+        ReceiptType::Tunnel,
+        ReceiptType::Observe,
     ]
-    .join("|")
+    .into_iter()
+    .find(|t| crate::schema::is_schema_of(body.context.as_ref(), t.type_name()))
 }
 
-/// Blake2b-256 hex of the UTF-8 of [`canonical_receipt`].
-pub fn receipt_digest(r: &ExecutionReceipt) -> String {
-    blake2b_256_hex(canonical_receipt(r).as_bytes())
+/// The type of `receipt`, by the `context` of its body, with no check of the signature
+/// (`execution_receipt._type_of`). `None` if the body does not parse or names no receipt.
+pub fn type_of(receipt: &Signed) -> Option<ReceiptType> {
+    use prost::Message;
+    type_of_body(&celaut_proto::celaut::signed::Body::decode(receipt.body.as_slice()).ok()?)
 }
 
-/// The exact bytes that the signature is over.
-pub fn signed_bytes(r: &ExecutionReceipt) -> Vec<u8> {
-    format!("{PREFIX}{}|{}", r.peer_id, receipt_digest(r)).into_bytes()
+/// What a reader takes from a receipt, before or after it checks it
+/// (`execution_receipt.Receipt`). Hashes are lowercase hex (empty when the hash is not
+/// Blake2b-256), and `mu_charged` is -1 when its text is not an integer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Receipt {
+    pub signed: Signed,
+    /// The signer of the body, in lowercase hex: the `peer_id` of the node.
+    pub peer_id: String,
+    /// [`KIND_START`], [`KIND_CHECKPOINT`] or [`KIND_CLOSE`].
+    pub kind: &'static str,
+    /// Empty for a start.
+    pub plane: &'static str,
+    pub execution_name: String,
+    pub ts: u64,
+    /// The session of the stream, in lowercase hex. Empty for a start.
+    pub session: String,
+    pub seq: u64,
+    pub port: u32,
+    pub in_events: u64,
+    pub in_bytes: u64,
+    pub in_head: String,
+    pub out_events: u64,
+    pub out_bytes: u64,
+    pub out_head: String,
+    pub mu_charged: i128,
+    /// [`COVERAGE_CLIENT_TUNNEL`] for a tunnel; the field of an `ObserveCheckpoint`.
+    pub coverage: String,
+    /// Empty but for an `ObserveCheckpoint`.
+    pub capture_mode: String,
+    /// Empty but for an `ObserveCheckpoint`.
+    pub degraded_reason: String,
+    /// The content of a start receipt.
+    pub start: Option<StartReceipt>,
+    /// The content of a checkpoint of a tunnel.
+    pub checkpoint: Option<TunnelCheckpoint>,
+    /// The content of a checkpoint of an `Observe` stream.
+    pub observe: Option<ObserveCheckpoint>,
 }
 
-/// Fill `peer_id` and `signature_scheme` from the Ed25519 key with this `seed`, and
-/// sign, as a node does. The app never signs a receipt: this is for tests and tools.
-pub fn sign_with_seed(r: &mut ExecutionReceipt, seed: &[u8; 32]) -> Result<(), String> {
-    let pair =
-        ring::signature::Ed25519KeyPair::from_seed_unchecked(seed).map_err(|e| e.to_string())?;
-    r.peer_id = hex::encode(ring::signature::KeyPair::public_key(&pair).as_ref());
-    r.signature_scheme = Some(receipt_scheme());
-    r.signature = hex::encode(pair.sign(&signed_bytes(r)).as_ref());
-    Ok(())
-}
-
-// ─── Verification ─────────────────────────────────────────────────────────
-
-/// The signed fields that only some kinds or planes use. A field that a receipt does
-/// not use must be empty or zero.
-const START_FIELDS: [&str; 9] = [
-    "service_id",
-    "envs_digest",
-    "initial_mu",
-    "cpu_period",
-    "cpu_quota",
-    "mem_limit",
-    "disk_space",
-    "kernel",
-    "devices",
-];
-const STREAM_FIELDS: [&str; 14] = [
-    "plane",
-    "session",
-    "slot",
-    "seq",
-    "in_events",
-    "in_bytes",
-    "in_head",
-    "out_events",
-    "out_bytes",
-    "out_head",
-    "mu_charged",
-    "coverage",
-    "capture_mode",
-    "degraded_reason",
-];
-const TUNNEL_FIELDS: [&str; 2] = ["slot", "mu_charged"];
-const OBSERVE_FIELDS: [&str; 2] = ["capture_mode", "degraded_reason"];
-
-/// Whether `field` adds anything to the canonical text.
-fn is_set(r: &ExecutionReceipt, field: &str) -> bool {
-    let amount =
-        |a: &Option<celaut_proto::celaut::Amount>| a.as_ref().is_some_and(|a| !a.n.is_empty());
-    match field {
-        "service_id" => r
-            .service_id
-            .as_ref()
-            .is_some_and(|s| !s.r#type.is_empty() || !s.value.is_empty()),
-        "envs_digest" => !r.envs_digest.is_empty(),
-        "initial_mu" => amount(&r.initial_mu),
-        "cpu_period" => r.cpu_period != 0,
-        "cpu_quota" => r.cpu_quota != 0,
-        "mem_limit" => r.mem_limit != 0,
-        "disk_space" => r.disk_space != 0,
-        "kernel" => !r.kernel.is_empty(),
-        "devices" => !r.devices.is_empty(),
-        "plane" => !r.plane.is_empty(),
-        "session" => !r.session.is_empty(),
-        "slot" => !r.slot.is_empty(),
-        "seq" => r.seq != 0,
-        "in_events" => r.in_events != 0,
-        "in_bytes" => r.in_bytes != 0,
-        "in_head" => !r.in_head.is_empty(),
-        "out_events" => r.out_events != 0,
-        "out_bytes" => r.out_bytes != 0,
-        "out_head" => !r.out_head.is_empty(),
-        "mu_charged" => amount(&r.mu_charged),
-        "coverage" => !r.coverage.is_empty(),
-        "capture_mode" => !r.capture_mode.is_empty(),
-        "degraded_reason" => !r.degraded_reason.is_empty(),
-        _ => false,
+/// The integer of an `Amount.n` of a receipt by the one rule of nodo (`integer_text`,
+/// unsigned), and -1 when the text is not an integer (`execution_receipt._int`).
+fn int_of(text: &str) -> i128 {
+    let canonical = text == "0"
+        || (!text.is_empty() && !text.starts_with('0') && text.bytes().all(|b| b.is_ascii_digit()));
+    if canonical {
+        text.parse().unwrap_or(-1)
+    } else {
+        -1
     }
 }
 
-/// The coverages that a plane can have.
-fn plane_coverages(plane: &str) -> &'static [&'static str] {
-    match plane {
-        PLANE_TUNNEL => &[COVERAGE_CLIENT_TUNNEL],
-        PLANE_OBSERVE => &[COVERAGE_TAP, COVERAGE_COUNTERS],
-        _ => &[],
-    }
-}
-
-/// Why `r` is not a valid receipt; empty when it is.
-///
-/// `peer_id`, if given, is the node that must sign it. `token`, if given, is the token
-/// that the client holds: the name must be its name. The shape checks come before the
-/// signature, because they make the canonical text have one reading.
-pub fn problems(r: &ExecutionReceipt, peer_id: Option<&str>, token: Option<&str>) -> Vec<String> {
-    let mut found = Vec::new();
-    if !KINDS.contains(&r.kind.as_str()) {
-        found.push(format!(
-            "kind {:?} is not one of {}",
-            r.kind,
-            KINDS.join(", ")
-        ));
-    }
-    if r.peer_id.is_empty() || normalize_key(&r.peer_id).as_deref() != Some(r.peer_id.as_str()) {
-        found.push("peer_id is not a lowercase 64-hex public key".into());
-    }
-    if !is_hex(&r.execution_name, Some(DIGEST_HEX_LEN)) {
-        found.push("execution_name is not a 64-hex digest".into());
-    }
-    for (field, value) in [
-        ("envs_digest", &r.envs_digest),
-        ("in_head", &r.in_head),
-        ("out_head", &r.out_head),
-        ("kernel", &r.kernel),
-    ] {
-        if !value.is_empty() && !is_hex(value, Some(DIGEST_HEX_LEN)) {
-            found.push(format!("{field} is not a 64-hex digest"));
-        }
-    }
-    if r.devices.windows(2).any(|w| w[0] >= w[1]) {
-        found.push("devices is not sorted and without repeats".into());
-    }
-    if r.devices.iter().any(String::is_empty) {
-        found.push("devices has an empty chip".into());
-    }
-    if !r.session.is_empty() && !is_hex(&r.session, None) {
-        found.push("session is not lowercase hex".into());
-    }
-    // hex::decode reads uppercase too: one spelling only, as the proto says.
-    if !is_hex(&r.signature, Some(SIGNATURE_HEX_LEN)) {
-        found.push("signature is not 128 lowercase hex".into());
-    }
-    if !r.envs_salt.is_empty() && (r.kind != KIND_START || r.envs_salt.len() != ENVS_SALT_BYTES) {
-        found.push(format!(
-            "envs_salt is not {ENVS_SALT_BYTES} bytes of a start receipt"
-        ));
-    }
-
-    let listed = |fields: &[&'static str]| -> Vec<&'static str> {
-        fields.iter().filter(|f| is_set(r, f)).copied().collect()
+/// The fields of `receipt`, with no check of the signature (`execution_receipt.read`). The
+/// type is the one that the `context` of the body names ([`type_of`]). `None` if the body or
+/// the content does not parse, or if the context is not the schema of a receipt.
+pub fn read(receipt: &Signed) -> Option<Receipt> {
+    use prost::Message;
+    let body = celaut_proto::celaut::signed::Body::decode(receipt.body.as_slice()).ok()?;
+    let kind = type_of_body(&body)?;
+    let peer_id = hex::encode(&body.signer);
+    let empty = Receipt {
+        signed: receipt.clone(),
+        peer_id,
+        kind: KIND_START,
+        plane: "",
+        execution_name: String::new(),
+        ts: 0,
+        session: String::new(),
+        seq: 0,
+        port: 0,
+        in_events: 0,
+        in_bytes: 0,
+        in_head: String::new(),
+        out_events: 0,
+        out_bytes: 0,
+        out_head: String::new(),
+        mu_charged: 0,
+        coverage: String::new(),
+        capture_mode: String::new(),
+        degraded_reason: String::new(),
+        start: None,
+        checkpoint: None,
+        observe: None,
     };
-    if r.kind == KIND_START {
-        let service = r.service_id.as_ref();
-        if service.is_none_or(|s| s.r#type.is_empty() || s.value.is_empty())
-            || r.envs_digest.is_empty()
-            || !is_set(r, "initial_mu")
-        {
-            found.push("a start receipt needs service_id, envs_digest and initial_mu".into());
+    let chain = |e: &Option<celaut_proto::celaut::EventChain>| {
+        e.as_ref()
+            .map(|e| (e.events, e.bytes, hash_hex(&e.head)))
+            .unwrap_or_default()
+    };
+    match kind {
+        ReceiptType::Start => {
+            let c = StartReceipt::decode(body.content.as_slice()).ok()?;
+            Some(Receipt {
+                execution_name: hash_hex(&c.execution_name),
+                ts: c.ts,
+                start: Some(c),
+                ..empty
+            })
         }
-        let used = listed(&STREAM_FIELDS);
-        if !used.is_empty() {
-            found.push(format!(
-                "a start receipt has no stream fields (set: {})",
-                used.join(", ")
-            ));
+        ReceiptType::Tunnel => {
+            let c = TunnelCheckpoint::decode(body.content.as_slice()).ok()?;
+            let (in_events, in_bytes, in_head) = chain(&c.into_instance);
+            let (out_events, out_bytes, out_head) = chain(&c.from_instance);
+            Some(Receipt {
+                kind: if c.close { KIND_CLOSE } else { KIND_CHECKPOINT },
+                plane: PLANE_TUNNEL,
+                execution_name: hash_hex(&c.execution_name),
+                ts: c.ts,
+                session: hex::encode(&c.session),
+                seq: c.seq,
+                port: c.port,
+                in_events,
+                in_bytes,
+                in_head,
+                out_events,
+                out_bytes,
+                out_head,
+                mu_charged: int_of(c.mu_charged.as_ref().map_or("", |a| a.n.as_str())),
+                coverage: COVERAGE_CLIENT_TUNNEL.to_string(),
+                checkpoint: Some(c),
+                ..empty
+            })
         }
-    } else if r.kind == KIND_CHECKPOINT || r.kind == KIND_CLOSE {
-        if !PLANES.contains(&r.plane.as_str()) {
-            found.push(format!(
-                "plane {:?} is not one of {}",
-                r.plane,
-                PLANES.join(", ")
-            ));
-        } else if !plane_coverages(&r.plane).contains(&r.coverage.as_str()) {
-            found.push(format!(
-                "coverage {:?} is not one of {} for plane {}",
-                r.coverage,
-                plane_coverages(&r.plane).join(", "),
-                r.plane
-            ));
-        }
-        if r.session.is_empty() || r.seq < 1 || r.in_head.is_empty() || r.out_head.is_empty() {
-            found.push("a checkpoint needs session, seq >= 1, in_head and out_head".into());
-        }
-        let used = listed(&START_FIELDS);
-        if !used.is_empty() {
-            found.push(format!(
-                "a checkpoint has no start fields (set: {})",
-                used.join(", ")
-            ));
-        }
-        if r.plane == PLANE_TUNNEL {
-            if r.slot.is_empty() || !is_set(r, "mu_charged") {
-                found.push("a tunnel checkpoint needs slot and mu_charged".into());
-            }
-            let used = listed(&OBSERVE_FIELDS);
-            if !used.is_empty() {
-                found.push(format!(
-                    "a tunnel checkpoint has no capture fields (set: {})",
-                    used.join(", ")
-                ));
-            }
-        } else if r.plane == PLANE_OBSERVE {
-            if r.capture_mode.is_empty() {
-                found.push("an observe checkpoint needs capture_mode".into());
-            } else if r.coverage == COVERAGE_TAP && r.capture_mode != "pcap" {
-                found.push(format!("coverage {COVERAGE_TAP} needs capture_mode pcap"));
-            }
-            let used = listed(&TUNNEL_FIELDS);
-            if !used.is_empty() {
-                found.push(format!(
-                    "an observe checkpoint has no tunnel fields (set: {})",
-                    used.join(", ")
-                ));
-            }
+        ReceiptType::Observe => {
+            let c = ObserveCheckpoint::decode(body.content.as_slice()).ok()?;
+            let (in_events, in_bytes, in_head) = chain(&c.into_instance);
+            let (out_events, out_bytes, out_head) = chain(&c.from_instance);
+            Some(Receipt {
+                kind: if c.close { KIND_CLOSE } else { KIND_CHECKPOINT },
+                plane: PLANE_OBSERVE,
+                execution_name: hash_hex(&c.execution_name),
+                ts: c.ts,
+                session: hex::encode(&c.session),
+                seq: c.seq,
+                in_events,
+                in_bytes,
+                in_head,
+                out_events,
+                out_bytes,
+                out_head,
+                coverage: c.coverage.clone(),
+                capture_mode: c.capture_mode.clone(),
+                degraded_reason: c.degraded_reason.clone(),
+                observe: Some(c),
+                ..empty
+            })
         }
     }
+}
 
-    if !scheme_is_ours(r.signature_scheme.as_ref()) {
-        found.push("signature_scheme is not the ed25519 scheme this code verifies".into());
+/// The shape of a receipt (`execution_receipt._shape`).
+fn shape(r: &Receipt) -> Vec<String> {
+    let mut found = Vec::new();
+    if r.execution_name.is_empty() {
+        found.push("execution_name is not a Blake2b-256 hash".to_string());
+    }
+    if let Some(c) = &r.start {
+        if c.service_id
+            .as_ref()
+            .is_none_or(|s| s.r#type.is_empty() || s.value.is_empty())
+        {
+            found.push("a start receipt needs service_id".to_string());
+        }
+        if hash_hex(&c.envs_digest).is_empty() {
+            found.push("envs_digest is not a Blake2b-256 hash".to_string());
+        }
+        let mu = c.initial_mu.as_ref().map_or("", |a| a.n.as_str());
+        if mu.is_empty() || int_of(mu) < 0 {
+            found.push("initial_mu is not a decimal amount of 0 or more".to_string());
+        }
+        return found;
+    }
+    if r.session.len() != 2 * SESSION_BYTES {
+        found.push(format!("session is not {SESSION_BYTES} bytes"));
+    }
+    if r.seq < 1 {
+        found.push("seq is not 1 or more".to_string());
+    }
+    if r.in_head.is_empty() || r.out_head.is_empty() {
+        found.push("a checkpoint needs the head of each chain, as Blake2b-256 hashes".to_string());
+    }
+    if let Some(c) = &r.checkpoint {
+        if r.port == 0 {
+            found.push("a tunnel checkpoint needs its port".to_string());
+        }
+        if c.mu_charged.as_ref().is_none_or(|a| a.n.is_empty()) || r.mu_charged < 0 {
+            found.push("mu_charged is not a decimal amount of 0 or more".to_string());
+        }
+    } else {
+        if !OBSERVE_COVERAGES.contains(&r.coverage.as_str()) {
+            found.push(format!(
+                "coverage {} is not one of {}",
+                py_repr(&r.coverage),
+                OBSERVE_COVERAGES.join(", ")
+            ));
+        }
+        if r.capture_mode.is_empty() {
+            found.push("an observe checkpoint needs capture_mode".to_string());
+        } else if r.coverage == COVERAGE_TAP && r.capture_mode != "pcap" {
+            found.push(format!("coverage {COVERAGE_TAP} needs capture_mode pcap"));
+        }
+    }
+    found
+}
+
+/// `repr(text)` of Python for a text of a message (`{x!r}` in `execution_receipt._shape`):
+/// single quotes unless the text has one and no double quote; `\\`, the quote, `\n`, `\r`,
+/// `\t` and the other control characters (below 0x20, and 0x7f to 0x9f) as `\x..`.
+fn py_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 || (0x7f..0xa0).contains(&(c as u32)) => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// Why `receipt` is not a valid receipt; empty when it is
+/// (`execution_receipt.problems`).
+///
+/// `peer_id`, if given, is the node that the receipt must be from. `token`, if given, is
+/// the token that the client holds: the name must be the one that it gives.
+/// `instance_ref`, if given, is the descendant of a descendant `TunnelRequest`
+/// ([`execution_name_by_ref`], nodo#631).
+pub fn problems(
+    receipt: &Signed,
+    peer_id: Option<&str>,
+    token: Option<&str>,
+    instance_ref: Option<&str>,
+) -> Vec<String> {
+    let (Some(r), Some(kind)) = (read(receipt), type_of(receipt)) else {
+        return vec![
+            "not a Signed StartReceipt, TunnelCheckpoint or ObserveCheckpoint".to_string(),
+        ];
+    };
+    let mut found = shape(&r);
+    if crate::signing::open(receipt, kind.type_name()).is_none() {
+        found.push("the signature does not verify".to_string());
     }
     if let Some(expected) = peer_id {
         if normalize_key(expected).as_deref() != Some(r.peer_id.as_str()) {
-            found.push("peer_id is not the expected node".into());
+            found.push("the signer is not the expected node".to_string());
         }
     }
     if let Some(token) = token {
         if found.is_empty()
             && execution_name(token, &r.peer_id).as_deref() != Some(r.execution_name.as_str())
         {
-            found.push("execution_name is not the name of this token on this node".into());
+            found.push("execution_name is not the name of this token on this node".to_string());
         }
     }
-
-    if found.is_empty() && !signature_verifies(r) {
-        found.push("the signature does not verify".into());
+    if let Some(instance_ref) = instance_ref {
+        if found.is_empty()
+            && execution_name_by_ref(instance_ref, &r.peer_id).as_deref()
+                != Some(r.execution_name.as_str())
+        {
+            found.push(
+                "execution_name is not the name of this instance_ref on this node".to_string(),
+            );
+        }
     }
     found
 }
 
-fn signature_verifies(r: &ExecutionReceipt) -> bool {
-    let (Ok(key), Ok(signature)) = (hex::decode(&r.peer_id), hex::decode(&r.signature)) else {
-        return false;
-    };
-    UnparsedPublicKey::new(&ED25519, key)
-        .verify(&signed_bytes(r), &signature)
-        .is_ok()
+/// Whether `receipt` is a valid receipt (`execution_receipt.verify`).
+pub fn verify(receipt: &Signed, peer_id: Option<&str>, token: Option<&str>) -> bool {
+    problems(receipt, peer_id, token, None).is_empty()
 }
 
-/// Whether `r` is well formed and signed by its `peer_id`.
-pub fn verify(r: &ExecutionReceipt, peer_id: Option<&str>, token: Option<&str>) -> bool {
-    problems(r, peer_id, token).is_empty()
+/// Whether `envs` is the map that the start receipt names, with the salt of the start
+/// (`ServiceInstance.envs_salt`): `execution_receipt.envs_match`. A salt of another length
+/// than [`ENVS_SALT_BYTES`] never matches. This only compares the digest: check the
+/// signature with [`verify`].
+pub fn envs_match(
+    receipt: &Signed,
+    envs: &BTreeMap<String, Vec<u8>>,
+    salt: &[u8],
+    origins: &BTreeMap<String, Origin>,
+) -> bool {
+    let Some(start) = read(receipt).and_then(|r| r.start) else {
+        return false;
+    };
+    salt.len() == ENVS_SALT_BYTES
+        && envs_digest(envs, salt, origins) == hash_hex(&start.envs_digest)
 }
 
 // ─── A set of receipts ────────────────────────────────────────────────────
@@ -645,7 +622,7 @@ pub fn verify(r: &ExecutionReceipt, peer_id: Option<&str>, token: Option<&str>) 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamSummary {
     pub plane: String,
-    pub slot: String,
+    pub port: u32,
     pub coverage: String,
     pub last_seq: u64,
     pub closed: bool,
@@ -673,22 +650,21 @@ pub struct SequenceReport {
     pub valid: bool,
 }
 
-fn mu(a: &Option<celaut_proto::celaut::Amount>) -> u128 {
-    a.as_ref().and_then(|a| a.n.parse().ok()).unwrap_or(0)
-}
-
 /// `check_sequence`: check a set of receipts of one execution, as a client keeps them.
+/// The type of each receipt is the one that its context names ([`type_of`]).
 pub fn check_sequence(
-    receipts: &[ExecutionReceipt],
+    receipts: &[Signed],
     peer_id: Option<&str>,
     token: Option<&str>,
 ) -> SequenceReport {
     let mut report = SequenceReport::default();
-    let mut valid: Vec<&ExecutionReceipt> = Vec::new();
-    for r in receipts {
-        let found = problems(r, peer_id, token);
+    let mut valid: Vec<Receipt> = Vec::new();
+    for signed in receipts {
+        let found = problems(signed, peer_id, token, None);
         if found.is_empty() {
-            valid.push(r);
+            if let Some(r) = read(signed) {
+                valid.push(r);
+            }
         }
         report.receipts.push(found);
     }
@@ -724,7 +700,7 @@ pub fn check_sequence(
             r.session.clone(),
             r.seq,
         );
-        let digest = receipt_digest(r);
+        let digest = receipt_digest(&r.signed);
         match seen.get(&key) {
             Some(first) if *first != digest => report.contradictions.push(format!(
                 "two receipts for {} {} seq {} with different content",
@@ -737,7 +713,7 @@ pub fn check_sequence(
         }
     }
 
-    let mut sessions: BTreeMap<String, Vec<&ExecutionReceipt>> = BTreeMap::new();
+    let mut sessions: BTreeMap<String, Vec<&Receipt>> = BTreeMap::new();
     for r in &valid {
         if r.kind != KIND_START {
             sessions.entry(r.session.clone()).or_default().push(r);
@@ -756,17 +732,17 @@ pub fn check_sequence(
         }
         if items
             .iter()
-            .map(|r| (&r.plane, &r.slot, &r.coverage))
+            .map(|r| (r.plane, r.port, r.coverage.as_str()))
             .collect::<BTreeSet<_>>()
             .len()
             > 1
         {
             report
                 .errors
-                .push(format!("stream {session}: plane, slot or coverage changes"));
+                .push(format!("stream {session}: plane, port or coverage changes"));
         }
         let mut expected = 1u64;
-        let mut previous: Option<&ExecutionReceipt> = None;
+        let mut previous: Option<&Receipt> = None;
         for r in &items {
             if r.seq > expected {
                 report.gaps.push((session.clone(), expected, r.seq - 1));
@@ -784,7 +760,7 @@ pub fn check_sequence(
                             r.seq
                         ));
                     }
-                    if mu(&r.mu_charged) < mu(&p.mu_charged) {
+                    if r.mu_charged < p.mu_charged {
                         report.errors.push(format!(
                             "stream {session}: the charge goes down at seq {}",
                             r.seq
@@ -805,8 +781,8 @@ pub fn check_sequence(
         report.streams.insert(
             session,
             StreamSummary {
-                plane: last.plane.clone(),
-                slot: last.slot.clone(),
+                plane: last.plane.to_string(),
+                port: last.port,
                 coverage: last.coverage.clone(),
                 last_seq: last.seq,
                 closed: close.is_some(),
@@ -814,11 +790,7 @@ pub fn check_sequence(
                 in_bytes: last.in_bytes,
                 out_events: last.out_events,
                 out_bytes: last.out_bytes,
-                mu_charged: last
-                    .mu_charged
-                    .as_ref()
-                    .map(|a| a.n.clone())
-                    .unwrap_or_default(),
+                mu_charged: last.mu_charged.to_string(),
             },
         );
     }
@@ -861,43 +833,47 @@ impl std::fmt::Display for StartFault {
 /// Check the start receipt of an instance: signed by the node `peer_id` (when it is known;
 /// `None` checks the signature of the key that the receipt carries, which proves only that
 /// some key signed it), named by `token`, for the service `service_id`, with the digest of
-/// the variables `envs` that were sent, and, if a start balance was asked, that amount.
-/// An empty list means that the receipt is good.
+/// the variables `envs` that were sent and the salt `envs_salt` of the answer
+/// (`ServiceInstance.envs_salt`), and, if a start balance was asked, that amount. An empty
+/// list means that the receipt is good.
 pub fn check_start(
-    r: &ExecutionReceipt,
+    receipt: &Signed,
+    envs_salt: &[u8],
     peer_id: Option<&str>,
     token: &str,
     service_id: &[u8; 32],
     envs: &[BytesKeyValue],
     initial_mu: Option<&str>,
 ) -> Vec<StartFault> {
-    let mut faults: Vec<StartFault> = problems(r, peer_id, Some(token))
+    let faults: Vec<StartFault> = problems(receipt, peer_id, Some(token), None)
         .into_iter()
         .map(|reason| StartFault::Invalid { reason })
         .collect();
-    if faults.is_empty() && r.kind != KIND_START {
-        faults.push(StartFault::Invalid {
-            reason: format!("the answer of the start has a {} receipt", r.kind),
-        });
-    }
     if !faults.is_empty() {
         return faults;
     }
-    if r.service_id
+    let Some(start) = read(receipt).and_then(|r| r.start) else {
+        return vec![StartFault::Invalid {
+            reason: "not a start receipt".to_string(),
+        }];
+    };
+    let mut faults = Vec::new();
+    if start
+        .service_id
         .as_ref()
         .is_none_or(|s| s.r#type != crate::gateway::SHA3_256_TYPE || s.value != service_id)
     {
         faults.push(StartFault::Service);
     }
     if !envs_match(
-        r,
+        receipt,
         &service_envs(envs),
+        envs_salt,
         &BTreeMap::<String, Origin>::new(),
-        None,
     ) {
         faults.push(StartFault::Envs);
     }
-    let signed = r
+    let signed = start
         .initial_mu
         .as_ref()
         .map(|a| a.n.clone())
@@ -915,14 +891,17 @@ pub fn check_start(
 
 #[cfg(test)]
 mod tests {
-    //! The vectors of `nodo:tests/identity/test_execution_receipt.py` (nodo#593). A fixed
-    //! key and fixed fields give these exact texts, digests and signatures. Ed25519 is
-    //! deterministic (RFC 8032), so the signature is fixed too.
+    //! The parts of the vectors of `nodo:tests/identity/test_execution_receipt.py`
+    //! (nodo#593) that the receipts of nodo c2a61f6f keep: the name of an execution, the
+    //! environment variables and the chains. The receipts are signed here with the key
+    //! `000102..1f` (`crate::signing::seal`).
+    //! The signed receipts of nodo c2a61f6f (`tests/data/node_receipts.json`) are read in
+    //! `tests/node_vectors.rs`.
 
     use super::*;
     use crate::gateway::SHA3_256_TYPE;
-    use celaut_proto::celaut::metadata::hash_tag::Hash;
-    use celaut_proto::celaut::Amount;
+    use celaut_proto::celaut::{Amount, EventChain};
+    use prost::Message;
 
     const KEY: [u8; 32] = [
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
@@ -933,57 +912,15 @@ mod tests {
     const SERVICE_VALUE: &str = "63e5b5a4137cfa77cb9d10adae081d0df082a826d8441721460d5933f5800056";
     const SALT: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
     const INITIAL_MU: &str = "12345678";
-    const TS: i64 = 1798329600;
+    const TS: u64 = 1798329600;
     const SESSION: &str = "00112233445566778899aabbccddeeff";
 
     const PEER_ID: &str = "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8";
     const EXECUTION_NAME: &str = "b08b762433f9c582f3347fbe192e523260278d24533a94e1972fbcddba42158a";
     const CANONICAL_ENVS: &str = "client~41~31/client~42~ff00";
     const ENVS_DIGEST: &str = "e684ff3022c2a14c62addd0129cd4a5d3dc95b2d13a924ce4fc57aa7e9842a45";
-    const START_CANONICAL: &str = concat!(
-        "7374617274",
-        "|03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
-        "|94c3da627446ed1f3c3736d21ded39451ec00c4ccc687acc42b9d0c61dfcf573",
-        "|1798329600",
-        "|b08b762433f9c582f3347fbe192e523260278d24533a94e1972fbcddba42158a",
-        "|a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a",
-        "~63e5b5a4137cfa77cb9d10adae081d0df082a826d8441721460d5933f5800056",
-        "|e684ff3022c2a14c62addd0129cd4a5d3dc95b2d13a924ce4fc57aa7e9842a45",
-        "|3132333435363738",
-        "|0|0|0|0||",
-        "||||0|0|0||0|0|||||",
-    );
-    const START_DIGEST: &str = "8cf6c9e0df9a9d82c53fd4c14f4815f3cd35bb19d33706c19309dd17d8b05c1b";
-    const START_SIGNATURE: &str = concat!(
-        "a5390f4fe0b48312e6749803f035d212d21718624511623d6baae0f834bbf57d",
-        "26173e0f584e4c72d9815f392168147a7db59d1cd98034a7952d6a3edf398d0a",
-    );
     const IN_HEAD: &str = "4cc36e6c5ce771828a06755610180b0db14686b7b88ec9aca2d94dc67cb82b58";
     const OUT_HEAD: &str = "721ba2dbda02e1f8d3f9bf151175163f77ece18af91d85a2357a438d36f2ed85";
-    const CHECKPOINT_DIGEST: &str =
-        "92b549c868ba4d005ed20f2937c162312016011e95153bde859af659aaec1257";
-    const CHECKPOINT_SIGNATURE: &str = concat!(
-        "ff4b2145b7a18adc3add1ecee1d52bb6b0cc9ef157e289b4d861afc91c56a671",
-        "9e9e31ae09980af879a0ce9613cb8e46faa7f5414d1b214e7f3b750c9167790c",
-    );
-    const CHECKPOINT_CANONICAL: &str = concat!(
-        "636865636b706f696e74",
-        "|03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
-        "|94c3da627446ed1f3c3736d21ded39451ec00c4ccc687acc42b9d0c61dfcf573",
-        "|1798329600",
-        "|b08b762433f9c582f3347fbe192e523260278d24533a94e1972fbcddba42158a",
-        "|~||",
-        "|0|0|0|0||",
-        "|74756e6e656c",
-        "|00112233445566778899aabbccddeeff",
-        "|38303830",
-        "|1",
-        "|1|4|4cc36e6c5ce771828a06755610180b0db14686b7b88ec9aca2d94dc67cb82b58",
-        "|2|5|721ba2dbda02e1f8d3f9bf151175163f77ece18af91d85a2357a438d36f2ed85",
-        "|37",
-        "|636c69656e742d74756e6e656c",
-        "||",
-    );
 
     fn envs() -> BTreeMap<String, Vec<u8>> {
         BTreeMap::from([
@@ -996,67 +933,88 @@ mod tests {
         BTreeMap::new()
     }
 
-    fn signed(mut r: ExecutionReceipt) -> ExecutionReceipt {
-        sign_with_seed(&mut r, &KEY).unwrap();
-        r
+    /// A Blake2b-256 digest in hex as a `Hash` (`execution_receipt.as_hash`).
+    fn as_hash(hex_digest: &str) -> Option<Hash> {
+        Some(Hash {
+            r#type: blake2b_256(b"").to_vec(),
+            value: hex::decode(hex_digest).unwrap(),
+        })
     }
 
-    /// `start_receipt` of the vectors.
-    fn start() -> ExecutionReceipt {
-        signed(ExecutionReceipt {
-            kind: KIND_START.into(),
-            execution_name: execution_name(TOKEN, PEER_ID).unwrap(),
+    fn seal<M: crate::schema::Schema>(content: &M) -> Signed {
+        crate::signing::seal(&KEY, M::TYPE, content.encode_to_vec()).unwrap()
+    }
+
+    fn start_content() -> StartReceipt {
+        StartReceipt {
             ts: TS,
+            execution_name: as_hash(&execution_name(TOKEN, PEER_ID).unwrap()),
             service_id: Some(Hash {
                 r#type: SHA3_256_TYPE.to_vec(),
                 value: hex::decode(SERVICE_VALUE).unwrap(),
             }),
-            envs_digest: envs_digest(&envs(), &SALT, &no_origins()),
-            envs_salt: SALT.to_vec(),
+            envs_digest: as_hash(&envs_digest(&envs(), &SALT, &no_origins())),
             initial_mu: Some(Amount {
                 n: INITIAL_MU.into(),
             }),
             ..Default::default()
+        }
+    }
+
+    fn start() -> Signed {
+        seal(&start_content())
+    }
+
+    fn chain(c: &Chain) -> Option<EventChain> {
+        Some(EventChain {
+            events: c.events,
+            bytes: c.bytes,
+            head: as_hash(&c.head),
         })
     }
 
-    /// A tunnel checkpoint at seq 1 after "ping" in, "pong" and "!" out, charged 7.
-    fn checkpoint_with(
-        kind: &str,
+    fn checkpoint_content(
+        close: bool,
         seq: u64,
         ins: &[&[u8]],
         outs: &[&[u8]],
         mu: &str,
-    ) -> ExecutionReceipt {
+    ) -> TunnelCheckpoint {
         let i = replay_chain(ins.iter().copied(), DIRECTION_IN);
         let o = replay_chain(outs.iter().copied(), DIRECTION_OUT);
-        signed(ExecutionReceipt {
-            kind: kind.into(),
-            execution_name: execution_name(TOKEN, PEER_ID).unwrap(),
+        TunnelCheckpoint {
             ts: TS,
-            plane: PLANE_TUNNEL.into(),
-            session: SESSION.into(),
-            slot: "8080".into(),
+            execution_name: as_hash(&execution_name(TOKEN, PEER_ID).unwrap()),
+            session: hex::decode(SESSION).unwrap(),
+            port: 8080,
             seq,
-            in_events: i.events,
-            in_bytes: i.bytes,
-            in_head: i.head,
-            out_events: o.events,
-            out_bytes: o.bytes,
-            out_head: o.head,
+            close,
+            into_instance: chain(&i),
+            from_instance: chain(&o),
             mu_charged: Some(Amount { n: mu.into() }),
-            coverage: COVERAGE_CLIENT_TUNNEL.into(),
-            ..Default::default()
-        })
+        }
     }
 
-    fn checkpoint() -> ExecutionReceipt {
-        checkpoint_with(KIND_CHECKPOINT, 1, &[b"ping"], &[b"pong", b"!"], "7")
+    /// A tunnel checkpoint after "ping" in, "pong" and "!" out, charged `mu`.
+    fn checkpoint_with(close: bool, seq: u64, ins: &[&[u8]], outs: &[&[u8]], mu: &str) -> Signed {
+        seal(&checkpoint_content(close, seq, ins, outs, mu))
+    }
+
+    fn checkpoint() -> Signed {
+        checkpoint_with(false, 1, &[b"ping"], &[b"pong", b"!"], "7")
+    }
+
+    fn tunnel(signed: &Signed) -> Receipt {
+        read(signed).unwrap()
     }
 
     #[test]
     fn the_key_of_the_vectors() {
-        assert_eq!(start().peer_id, PEER_ID);
+        assert_eq!(read(&start()).unwrap().peer_id, PEER_ID);
+        // The type is the one that the context names, and no other context is a receipt.
+        assert_eq!(type_of(&start()), Some(ReceiptType::Start));
+        let peer = crate::signing::seal(&KEY, "celaut.Peer", start_content().encode_to_vec());
+        assert_eq!(read(&peer.unwrap()), None);
     }
 
     #[test]
@@ -1082,27 +1040,19 @@ mod tests {
     #[test]
     fn the_start_receipt() {
         let r = start();
-        assert_eq!(canonical_receipt(&r), START_CANONICAL);
-        assert_eq!(receipt_digest(&r), START_DIGEST);
         assert_eq!(
-            signed_bytes(&r),
-            format!("celaut-execution-receipt:{PEER_ID}|{START_DIGEST}").into_bytes()
-        );
-        assert_eq!(r.signature, START_SIGNATURE);
-        assert_eq!(
-            problems(&r, Some(PEER_ID), Some(TOKEN)),
+            problems(&r, Some(PEER_ID), Some(TOKEN), None),
             Vec::<String>::new()
         );
+        assert_eq!(receipt_digest(&r), blake2b_256_hex(&r.body));
     }
 
     #[test]
     fn the_checkpoint_receipt() {
         let r = checkpoint();
-        assert_eq!(canonical_receipt(&r), CHECKPOINT_CANONICAL);
-        assert_eq!(r.in_head, IN_HEAD);
-        assert_eq!(r.out_head, OUT_HEAD);
-        assert_eq!(receipt_digest(&r), CHECKPOINT_DIGEST);
-        assert_eq!(r.signature, CHECKPOINT_SIGNATURE);
+        assert_eq!(tunnel(&r).in_head, IN_HEAD);
+        assert_eq!(tunnel(&r).out_head, OUT_HEAD);
+        assert_eq!(tunnel(&r).kind, KIND_CHECKPOINT);
         assert!(verify(&r, None, Some(TOKEN)));
     }
 
@@ -1149,81 +1099,68 @@ mod tests {
         assert_eq!(envs, expected);
     }
 
-    /// Every field but the salt and the signature is signed: a change breaks the
-    /// signature (`TamperTests`).
+    /// The node signs the exact bytes of the body: a change of a field of the content
+    /// under the same signature does not verify (`TamperTests`).
     #[test]
     fn each_signed_field_is_covered() {
-        type Change = fn(&mut ExecutionReceipt);
-        let start_changes: [(&str, Change); 10] = [
-            ("kind", |r| r.kind.push('x')),
-            ("peer_id", |r| r.peer_id.replace_range(0..1, "1")),
+        type Change<T> = fn(&mut T);
+        let resign = |signed: &Signed, content: Vec<u8>| {
+            let mut body =
+                celaut_proto::celaut::signed::Body::decode(signed.body.as_slice()).unwrap();
+            body.content = content;
+            Signed {
+                body: body.encode_to_vec(),
+                signature: signed.signature.clone(),
+            }
+        };
+        let start_changes: [(&str, Change<StartReceipt>); 5] = [
             ("execution_name", |r| {
-                r.execution_name.replace_range(0..1, "1")
+                r.execution_name.as_mut().unwrap().value[0] ^= 1
             }),
             ("ts", |r| r.ts += 1),
             ("service_id", |r| {
                 r.service_id.as_mut().unwrap().value.push(b'x')
             }),
-            ("envs_digest", |r| r.envs_digest.replace_range(0..1, "1")),
+            ("envs_digest", |r| {
+                r.envs_digest.as_mut().unwrap().value[0] ^= 1
+            }),
             ("initial_mu", |r| {
                 r.initial_mu = Some(Amount {
                     n: "12345679".into(),
                 })
             }),
-            ("signature_scheme", |r| {
-                r.signature_scheme.as_mut().unwrap().components[0]
-                    .tags
-                    .push("other".into())
-            }),
-            ("plane", |r| r.plane = PLANE_TUNNEL.into()),
-            ("seq", |r| r.seq += 1),
         ];
         for (field, change) in start_changes {
-            let mut r = start();
-            let digest = receipt_digest(&r);
-            change(&mut r);
-            assert_ne!(receipt_digest(&r), digest, "{field}");
+            let mut c = start_content();
+            change(&mut c);
+            let r = resign(&start(), c.encode_to_vec());
             assert!(!verify(&r, None, None), "{field}");
         }
-        let checkpoint_changes: [(&str, Change); 14] = [
-            ("plane", |r| r.plane.push('x')),
-            ("session", |r| r.session.replace_range(0..1, "1")),
-            ("slot", |r| r.slot.push('x')),
+        let checkpoint_changes: [(&str, Change<TunnelCheckpoint>); 6] = [
+            ("session", |r| r.session[0] ^= 1),
+            ("port", |r| r.port += 1),
             ("seq", |r| r.seq += 1),
-            ("in_events", |r| r.in_events += 1),
-            ("in_bytes", |r| r.in_bytes += 1),
-            ("in_head", |r| r.in_head.replace_range(0..1, "1")),
-            ("out_events", |r| r.out_events += 1),
-            ("out_bytes", |r| r.out_bytes += 1),
-            ("out_head", |r| r.out_head.replace_range(0..1, "1")),
+            ("close", |r| r.close = !r.close),
+            ("into_instance", |r| {
+                r.into_instance.as_mut().unwrap().bytes += 1
+            }),
             ("mu_charged", |r| {
                 r.mu_charged = Some(Amount { n: "8".into() })
             }),
-            ("coverage", |r| r.coverage.push('x')),
-            ("capture_mode", |r| r.capture_mode.push('x')),
-            ("degraded_reason", |r| r.degraded_reason.push('x')),
         ];
         for (field, change) in checkpoint_changes {
-            let mut r = checkpoint();
-            let digest = receipt_digest(&r);
-            change(&mut r);
-            assert_ne!(receipt_digest(&r), digest, "{field}");
+            let mut c = checkpoint_content(false, 1, &[b"ping"], &[b"pong", b"!"], "7");
+            change(&mut c);
+            let r = resign(&checkpoint(), c.encode_to_vec());
             assert!(!verify(&r, None, None), "{field}");
         }
-        // Not signed: the salt and the signature itself. Another salt of the same
-        // length (a salt of another length is refused).
-        let mut r = start();
-        let digest = receipt_digest(&r);
-        r.envs_salt[0] ^= 1;
-        assert_eq!(receipt_digest(&r), digest);
+        // Not signed: the salt, which is outside the receipt (`ServiceInstance`).
+        let r = start();
+        assert!(envs_match(&r, &envs(), &SALT, &no_origins()));
+        let mut other = SALT;
+        other[0] ^= 1;
         assert!(verify(&r, None, None));
-        assert!(!envs_match(&r, &envs(), &no_origins(), None));
-        // Only a start receipt carries a salt.
-        let mut r = checkpoint();
-        let digest = receipt_digest(&r);
-        r.envs_salt = vec![1; ENVS_SALT_BYTES];
-        assert_eq!(receipt_digest(&r), digest);
-        assert!(!verify(&r, None, None));
+        assert!(!envs_match(&r, &envs(), &other, &no_origins()));
     }
 
     /// Final review of nodo#593: nothing separates the salt from the text, so a salt
@@ -1231,22 +1168,16 @@ mod tests {
     #[test]
     fn a_longer_salt_cannot_open_the_envs_with_fewer_variables() {
         let r = start();
-        assert!(envs_match(&r, &envs(), &no_origins(), None));
+        assert!(envs_match(&r, &envs(), &SALT, &no_origins()));
         let mut rest = envs();
         let (first, value) = rest.pop_first().unwrap();
-        let mut long_salt = r.envs_salt.clone();
+        let mut long_salt = SALT.to_vec();
         let one = BTreeMap::from([(first, value)]);
         long_salt.extend_from_slice(format!("{}/", canonical_envs(&one, &no_origins())).as_bytes());
         // The digest alone has two readings...
-        assert_eq!(envs_digest(&rest, &long_salt, &no_origins()), r.envs_digest);
+        assert_eq!(envs_digest(&rest, &long_salt, &no_origins()), ENVS_DIGEST);
         // ...so the check refuses any salt that is not 16 bytes.
-        assert!(!envs_match(&r, &rest, &no_origins(), Some(&long_salt)));
-        let mut r = r;
-        r.envs_salt = long_salt;
-        assert!(!envs_match(&r, &rest, &no_origins(), None));
-        assert!(problems(&r, None, None).contains(&format!(
-            "envs_salt is not {ENVS_SALT_BYTES} bytes of a start receipt"
-        )));
+        assert!(!envs_match(&r, &rest, &long_salt, &no_origins()));
     }
 
     #[test]
@@ -1254,111 +1185,89 @@ mod tests {
         let r = start();
         let mut more = envs();
         more.insert("extra".into(), b"1".to_vec());
-        assert!(!envs_match(&r, &more, &no_origins(), None));
-        assert!(!envs_match(&checkpoint(), &envs(), &no_origins(), None));
-        // Published without the salt.
-        let mut stripped = r.clone();
-        stripped.envs_salt.clear();
-        assert!(verify(&stripped, None, None));
-        assert!(envs_match(
-            &stripped,
-            &envs(),
-            &no_origins(),
-            Some(&r.envs_salt)
-        ));
+        assert!(!envs_match(&r, &more, &SALT, &no_origins()));
+        assert!(!envs_match(&checkpoint(), &envs(), &SALT, &no_origins()));
     }
 
-    /// Final review of nodo#593: the hex decoder reads uppercase (and Python's reads
-    /// spaces), so the same signature verified in other spellings.
     #[test]
-    fn the_signature_has_one_spelling() {
+    fn a_signature_of_other_bytes_does_not_verify() {
         let good = start();
         assert!(verify(&good, None, None));
-        let spaced = (0..128)
-            .step_by(2)
-            .map(|i| &good.signature[i..i + 2])
-            .collect::<Vec<_>>()
-            .join(" ");
-        for spelling in [
-            good.signature.to_uppercase(),
-            spaced,
-            format!("{}00", good.signature),
-            String::new(),
+        for signature in [
+            [good.signature.clone(), vec![0]].concat(),
+            good.signature[..63].to_vec(),
+            Vec::new(),
         ] {
-            let mut r = start();
-            r.signature = spelling.clone();
-            assert!(
-                problems(&r, None, None)
-                    .contains(&"signature is not 128 lowercase hex".to_string()),
-                "{spelling:.20}"
-            );
+            let r = Signed {
+                body: good.body.clone(),
+                signature,
+            };
+            assert!(problems(&r, None, None, None)
+                .contains(&"the signature does not verify".to_string()));
         }
-    }
-
-    #[test]
-    fn a_separator_cannot_move_and_another_spelling_of_the_key_is_refused() {
-        let mut r = start();
-        r.envs_digest.replace_range(10..11, "|");
-        assert!(
-            problems(&r, None, None).contains(&"envs_digest is not a 64-hex digest".to_string())
-        );
-        let mut r = start();
-        r.peer_id = r.peer_id.to_uppercase();
-        assert!(!verify(&r, None, None));
     }
 
     #[test]
     fn the_wrong_token_node_or_key() {
         let r = start();
         assert!(!verify(&r, None, Some("another-token")));
-        let mut other = ExecutionReceipt::default();
-        sign_with_seed(&mut other, &[0u8; 32]).unwrap();
-        assert!(!verify(&r, Some(&other.peer_id), None));
-        // Signed by another key under this peer_id.
+        let other_peer = crate::signing::sign(&[0u8; 32], "").unwrap().0;
+        assert!(!verify(&r, Some(&other_peer), None));
+        // Signed by another key under the signer of this body.
         let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[0u8; 32]).unwrap();
-        let mut forged = start();
-        forged.signature = hex::encode(pair.sign(&signed_bytes(&forged)).as_ref());
-        assert!(
-            problems(&forged, None, None).contains(&"the signature does not verify".to_string())
-        );
+        let forged = Signed {
+            body: r.body.clone(),
+            signature: pair.sign(&r.body).as_ref().to_vec(),
+        };
+        assert!(problems(&forged, None, None, None)
+            .contains(&"the signature does not verify".to_string()));
         // A scheme that this code does not verify.
-        let mut r = start();
-        r.signature_scheme.as_mut().unwrap().components[0].formal = b"algorithm=other".to_vec();
+        let mut body = celaut_proto::celaut::signed::Body::decode(r.body.as_slice()).unwrap();
+        body.scheme.as_mut().unwrap().formal = b"algorithm=other".to_vec();
+        let body = body.encode_to_vec();
         let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&KEY).unwrap();
-        r.signature = hex::encode(pair.sign(&signed_bytes(&r)).as_ref());
-        assert!(!verify(&r, None, None));
+        let other_scheme = Signed {
+            signature: pair.sign(&body).as_ref().to_vec(),
+            body,
+        };
+        assert!(!verify(&other_scheme, None, None));
     }
 
     #[test]
     fn the_shapes() {
-        let refused = |r: ExecutionReceipt, expected: &str| {
-            let found = problems(&signed(r), None, None);
+        let start_refused = |c: StartReceipt, expected: &str| {
+            let found = problems(&seal(&c), None, None, None);
             assert!(
                 found.iter().any(|p| p.contains(expected)),
                 "{expected}: {found:?}"
             );
         };
-        let mut r = start();
-        r.slot = "8080".into();
-        refused(r, "a start receipt has no stream fields (set: slot)");
-        let mut r = start();
-        r.service_id.as_mut().unwrap().r#type.clear();
-        refused(r, "a start receipt needs service_id");
-        let mut r = checkpoint();
-        r.initial_mu = Some(Amount { n: "1".into() });
-        refused(r, "a checkpoint has no start fields (set: initial_mu)");
-        let mut r = checkpoint();
-        r.capture_mode = "pcap".into();
-        refused(
-            r,
-            "a tunnel checkpoint has no capture fields (set: capture_mode)",
-        );
-        let mut r = checkpoint();
-        r.mu_charged = None;
-        refused(r, "a tunnel checkpoint needs slot and mu_charged");
-        let mut r = checkpoint();
-        r.coverage = COVERAGE_TAP.into();
-        refused(r, "is not one of client-tunnel for plane tunnel");
+        let tunnel_refused = |c: TunnelCheckpoint, expected: &str| {
+            let found = problems(&seal(&c), None, None, None);
+            assert!(
+                found.iter().any(|p| p.contains(expected)),
+                "{expected}: {found:?}"
+            );
+        };
+        let mut c = start_content();
+        c.service_id.as_mut().unwrap().r#type.clear();
+        start_refused(c, "a start receipt needs service_id");
+        let mut c = start_content();
+        c.initial_mu = Some(Amount { n: "007".into() });
+        start_refused(c, "initial_mu is not a decimal amount");
+        let cp = || checkpoint_content(false, 1, &[b"ping"], &[b"pong"], "7");
+        let mut c = cp();
+        c.mu_charged = None;
+        tunnel_refused(c, "mu_charged is not a decimal amount of 0 or more");
+        let mut c = cp();
+        c.port = 0;
+        tunnel_refused(c, "a tunnel checkpoint needs its port");
+        let mut c = cp();
+        c.session.pop();
+        tunnel_refused(c, "session is not 16 bytes");
+        let mut c = cp();
+        c.seq = 0;
+        tunnel_refused(c, "seq is not 1 or more");
     }
 
     #[test]
@@ -1389,17 +1298,9 @@ mod tests {
     #[test]
     fn a_set_of_receipts() {
         let ins: [&[u8]; 3] = [b"m", b"m", b"m"];
-        let stream: Vec<ExecutionReceipt> = (1..=3)
-            .map(|n| {
-                checkpoint_with(
-                    KIND_CHECKPOINT,
-                    n,
-                    &ins[..n as usize],
-                    &[],
-                    &(n - 1).to_string(),
-                )
-            })
-            .chain([checkpoint_with(KIND_CLOSE, 4, &ins, &[], "3")])
+        let stream: Vec<Signed> = (1..=3)
+            .map(|n| checkpoint_with(false, n, &ins[..n as usize], &[], &(n - 1).to_string()))
+            .chain([checkpoint_with(true, 4, &ins, &[], "3")])
             .collect();
         let mut all = vec![start()];
         all.extend(stream.clone());
@@ -1410,12 +1311,11 @@ mod tests {
         assert_eq!(s.last_seq, 4);
 
         // Two signed receipts for one seq: the node lied.
-        let mut forged = stream[1].clone();
-        forged.in_bytes += 100;
-        forged.in_events += 1;
-        let forged = signed(forged);
+        let mut forged = checkpoint_content(false, 2, &ins[..2], &[], "1");
+        forged.into_instance.as_mut().unwrap().bytes += 100;
+        forged.into_instance.as_mut().unwrap().events += 1;
         let mut set = stream.clone();
-        set.push(forged);
+        set.push(seal(&forged));
         let report = check_sequence(&set, None, None);
         assert_eq!(report.contradictions.len(), 1);
         assert!(!report.valid);
@@ -1431,8 +1331,9 @@ mod tests {
 
         // A counter that goes down.
         let mut down = stream[..3].to_vec();
-        down[2].in_bytes = 0;
-        down[2] = signed(down[2].clone());
+        let mut c = checkpoint_content(false, 3, &ins, &[], "2");
+        c.into_instance.as_mut().unwrap().bytes = 0;
+        down[2] = seal(&c);
         assert!(check_sequence(&down, None, None)
             .errors
             .iter()
@@ -1440,7 +1341,7 @@ mod tests {
 
         // A changed stored receipt.
         let mut changed = stream.clone();
-        changed[1].out_bytes += 1;
+        changed[1].body.push(0);
         let report = check_sequence(&changed, None, None);
         assert!(!report.valid);
         assert!(!report.receipts[1].is_empty());
@@ -1465,6 +1366,7 @@ mod tests {
     fn a_good_start_receipt_has_no_faults() {
         let faults = check_start(
             &start(),
+            &SALT,
             Some(PEER_ID),
             TOKEN,
             &service_id(),
@@ -1478,16 +1380,17 @@ mod tests {
     fn a_start_receipt_of_a_service_with_a_policy_in_init_verifies() {
         use celaut_proto::celaut::service::container::Init;
         use celaut_proto::celaut::service::Container;
-        use celaut_proto::celaut::{Policy, Service};
-        use celaut_proto::Message;
+        use celaut_proto::celaut::{Descriptor, Policy, Service};
         let service = Service {
             container: Some(Container {
                 init: Some(Init {
                     entry_path: vec!["run".into()],
                     policies: vec![Policy {
-                        tags: vec!["demo".into()],
-                        prose: "A setting for the test.".into(),
-                        formal: b"demo.setting".to_vec(),
+                        descriptor: Some(Descriptor {
+                            tags: vec!["demo".into()],
+                            prose: "A setting for the test.".into(),
+                            formal: b"demo.setting".to_vec(),
+                        }),
                         value: b"1".to_vec(),
                     }],
                 }),
@@ -1501,14 +1404,15 @@ mod tests {
             .digest(&bytes)
             .try_into()
             .unwrap();
-        let mut r = start();
-        r.service_id = Some(Hash {
+        let mut c = start_content();
+        c.service_id = Some(Hash {
             r#type: SHA3_256_TYPE.to_vec(),
             value: id.to_vec(),
         });
-        let r = signed(r);
+        let r = seal(&c);
         let faults = check_start(
             &r,
+            &SALT,
             Some(PEER_ID),
             TOKEN,
             &id,
@@ -1522,6 +1426,7 @@ mod tests {
     fn a_start_receipt_for_another_service_or_variables_or_amount_is_a_fault() {
         let faults = check_start(
             &start(),
+            &SALT,
             Some(PEER_ID),
             TOKEN,
             &[9; 32],
@@ -1542,6 +1447,7 @@ mod tests {
     fn a_receipt_of_another_token_or_node_is_invalid() {
         let other_token = check_start(
             &start(),
+            &SALT,
             Some(PEER_ID),
             "other",
             &service_id(),
@@ -1551,6 +1457,7 @@ mod tests {
         assert!(matches!(other_token[0], StartFault::Invalid { .. }));
         let other_node = check_start(
             &start(),
+            &SALT,
             Some(&"ab".repeat(32)),
             TOKEN,
             &service_id(),
@@ -1562,245 +1469,16 @@ mod tests {
 
     #[test]
     fn a_checkpoint_is_not_a_start_receipt() {
-        let cp = checkpoint_with(KIND_CHECKPOINT, 1, &[b"ping"], &[b"pong"], "7");
-        let faults = check_start(&cp, Some(PEER_ID), TOKEN, &service_id(), &sent_envs(), None);
+        let cp = checkpoint_with(false, 1, &[b"ping"], &[b"pong"], "7");
+        let faults = check_start(
+            &cp,
+            &SALT,
+            Some(PEER_ID),
+            TOKEN,
+            &service_id(),
+            &sent_envs(),
+            None,
+        );
         assert!(!faults.is_empty());
-    }
-}
-
-#[cfg(test)]
-mod node_vectors {
-    //! Receipts that the real nodo code signed (`nodo:src/identity/execution_receipt.py`,
-    //! `start_receipt` and `ReceiptChain`, with the key `000102..1f`). The file is made
-    //! by a script that imports the node, so these are bytes from the node and not from
-    //! this port. The start receipts carry what the node reserved (cpu, memory, disk,
-    //! kernel and devices, nodo commit 425ba843); the old text did not cover them and
-    //! `verify` refused every start receipt of the node ("the signature does not
-    //! verify").
-
-    use super::*;
-    use celaut_proto::celaut::metadata::hash_tag::Hash;
-    use celaut_proto::celaut::Amount;
-    use serde_json::Value;
-
-    fn load() -> Value {
-        serde_json::from_str(include_str!("../tests/data/node_receipts.json")).unwrap()
-    }
-
-    fn text(v: &Value, k: &str) -> String {
-        v[k].as_str().unwrap().to_string()
-    }
-
-    fn number(v: &Value, k: &str) -> u64 {
-        v[k].as_u64().unwrap()
-    }
-
-    fn amount(v: &Value, k: &str) -> Option<Amount> {
-        let n = text(v, k);
-        (!n.is_empty()).then_some(Amount { n })
-    }
-
-    /// The receipt as the node sent it, field by field, with its signature.
-    fn receipt(v: &Value) -> ExecutionReceipt {
-        let kind = text(v, "kind");
-        ExecutionReceipt {
-            peer_id: text(v, "peer_id"),
-            execution_name: text(v, "execution_name"),
-            ts: v["ts"].as_i64().unwrap(),
-            service_id: (kind == KIND_START).then(|| Hash {
-                r#type: hex::decode(text(v, "service_id_type")).unwrap(),
-                value: hex::decode(text(v, "service_id_value")).unwrap(),
-            }),
-            envs_digest: text(v, "envs_digest"),
-            envs_salt: hex::decode(text(v, "envs_salt")).unwrap(),
-            initial_mu: amount(v, "initial_mu"),
-            plane: text(v, "plane"),
-            session: text(v, "session"),
-            slot: text(v, "slot"),
-            seq: number(v, "seq"),
-            in_events: number(v, "in_events"),
-            in_bytes: number(v, "in_bytes"),
-            in_head: text(v, "in_head"),
-            out_events: number(v, "out_events"),
-            out_bytes: number(v, "out_bytes"),
-            out_head: text(v, "out_head"),
-            mu_charged: amount(v, "mu_charged"),
-            coverage: text(v, "coverage"),
-            capture_mode: text(v, "capture_mode"),
-            degraded_reason: text(v, "degraded_reason"),
-            cpu_period: number(v, "cpu_period"),
-            cpu_quota: number(v, "cpu_quota"),
-            mem_limit: number(v, "mem_limit"),
-            disk_space: number(v, "disk_space"),
-            kernel: text(v, "kernel"),
-            devices: v["devices"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|d| d.as_str().unwrap().to_string())
-                .collect(),
-            signature: text(v, "signature"),
-            signature_scheme: Some(receipt_scheme()),
-            kind,
-        }
-    }
-
-    const NAMES: [&str; 5] = [
-        "start_resources_kernel",
-        "start_devices",
-        "start_bare",
-        "checkpoint",
-        "close",
-    ];
-
-    #[test]
-    fn the_signature_of_the_node_verifies_for_every_kind() {
-        let all = load();
-        for name in NAMES {
-            let r = receipt(&all[name]);
-            assert_eq!(
-                canonical_receipt(&r),
-                text(&all[name], "canonical"),
-                "{name}"
-            );
-            assert_eq!(receipt_digest(&r), text(&all[name], "digest"), "{name}");
-            assert_eq!(problems(&r, None, None), Vec::<String>::new(), "{name}");
-            assert!(verify(&r, Some(&r.peer_id), None), "{name}");
-        }
-    }
-
-    #[test]
-    fn the_start_receipt_with_resources_keeps_them() {
-        let all = load();
-        let r = receipt(&all["start_resources_kernel"]);
-        assert_eq!(
-            (r.cpu_period, r.cpu_quota, r.mem_limit, r.disk_space),
-            (100000, 200000, 536870912, 1073741824)
-        );
-        assert!(r.devices.is_empty());
-        // Each of the new fields is signed.
-        type Change = fn(&mut ExecutionReceipt);
-        let changes: [(&str, Change); 6] = [
-            ("cpu_period", |r| r.cpu_period += 1),
-            ("cpu_quota", |r| r.cpu_quota += 1),
-            ("mem_limit", |r| r.mem_limit += 1),
-            ("disk_space", |r| r.disk_space += 1),
-            ("kernel", |r| r.kernel.replace_range(0..1, "0")),
-            ("devices", |r| r.devices.push("ffff:ffff".into())),
-        ];
-        for (field, change) in changes {
-            let mut t = r.clone();
-            change(&mut t);
-            assert!(!verify(&t, None, None), "{field}");
-        }
-    }
-
-    #[test]
-    fn the_devices_are_signed_sorted_and_joined_by_a_slash() {
-        let all = load();
-        let r = receipt(&all["start_devices"]);
-        assert!(verify(&r, None, None));
-        assert_eq!(r.devices, ["10de:1ad0", "10de:2204"]);
-        assert!(text(&all["start_devices"], "canonical")
-            .contains("|313064653a31616430/313064653a32323034|"));
-        assert!(verify(&r, None, None));
-    }
-
-    const SEED: [u8; 32] = [7; 32];
-
-    fn signed_with_seed(mut r: ExecutionReceipt) -> ExecutionReceipt {
-        sign_with_seed(&mut r, &SEED).unwrap();
-        r
-    }
-
-    fn reserved_start() -> ExecutionReceipt {
-        let all = load();
-        let mut r = receipt(&all["start_resources_kernel"]);
-        r.devices = vec!["10de:1ad0".into(), "10de:2204".into()];
-        signed_with_seed(r)
-    }
-
-    #[test]
-    fn a_start_with_resources_kernel_and_devices_signs_and_verifies() {
-        let r = reserved_start();
-        assert!(canonical_receipt(&r).contains("|100000|200000|536870912|1073741824|"));
-        assert_eq!(problems(&r, None, None), Vec::<String>::new());
-    }
-
-    #[test]
-    fn the_reserved_fields_go_after_the_amount_and_the_scheme_digest_goes_third() {
-        let mut r = reserved_start();
-        r.degraded_reason = "x".into();
-        let text = canonical_receipt(&r);
-        let parts: Vec<&str> = text.split('|').collect();
-        assert_eq!(parts.len(), 28);
-        assert_eq!(
-            parts[2],
-            blake2b_256_hex(canonical_scheme(&receipt_scheme()).as_bytes())
-        );
-        assert_eq!(
-            parts[8..14],
-            [
-                "100000",
-                "200000",
-                "536870912",
-                "1073741824",
-                r.kernel.as_str(),
-                "313064653a31616430/313064653a32323034"
-            ]
-        );
-        assert_eq!(parts[27], "78");
-    }
-
-    #[test]
-    fn devices_must_be_sorted_without_repeats_or_empty_chips() {
-        for devices in [vec!["b", "a"], vec!["a", "a"], vec!["", "a"]] {
-            let mut r = reserved_start();
-            r.devices = devices.iter().map(|d| d.to_string()).collect();
-            let r = signed_with_seed(r);
-            assert!(!verify(&r, None, None), "{devices:?}");
-            assert!(problems(&r, None, None)
-                .iter()
-                .any(|p| p.starts_with("devices ")));
-        }
-    }
-
-    #[test]
-    fn the_kernel_is_a_digest_or_empty() {
-        let mut r = reserved_start();
-        r.kernel = "not-hex".into();
-        let r = signed_with_seed(r);
-        assert!(problems(&r, None, None).contains(&"kernel is not a 64-hex digest".to_string()));
-        let mut r = reserved_start();
-        r.kernel.clear();
-        assert!(verify(&signed_with_seed(r), None, None));
-    }
-
-    #[test]
-    fn a_checkpoint_or_close_has_no_start_fields() {
-        let all = load();
-        for name in ["checkpoint", "close"] {
-            type Change = fn(&mut ExecutionReceipt);
-            let changes: [(&str, Change); 6] = [
-                ("cpu_period", |r| r.cpu_period = 1),
-                ("cpu_quota", |r| r.cpu_quota = 1),
-                ("mem_limit", |r| r.mem_limit = 1),
-                ("disk_space", |r| r.disk_space = 1),
-                ("kernel", |r| r.kernel = "ab".repeat(32)),
-                ("devices", |r| r.devices = vec!["10de:2204".into()]),
-            ];
-            for (field, change) in changes {
-                let mut r = receipt(&all[name]);
-                change(&mut r);
-                let r = signed_with_seed(r);
-                assert!(
-                    problems(&r, None, None)
-                        .iter()
-                        .any(|p| p.starts_with("a checkpoint has no start fields")
-                            && p.contains(field)),
-                    "{name} {field}"
-                );
-            }
-        }
     }
 }

@@ -5,9 +5,7 @@ use std::path::PathBuf;
 
 use bee_rpc::bee_file::write_bee;
 use bee_rpc::frame::{serialize_part, Part};
-use celaut_proto::celaut::metadata::hash_tag::Hash;
-use celaut_proto::celaut::metadata::HashTag;
-use celaut_proto::celaut::Metadata;
+use celaut_proto::celaut::Hash;
 use prost::Message;
 use service_library::gateway::SHA3_256_TYPE;
 use service_library::packer::Packer;
@@ -23,6 +21,20 @@ fn dir(name: &str) -> PathBuf {
     d
 }
 
+/// The part of `registry.Metadata` of nodo (`protos/registry.proto`) that names the service:
+/// `hashtag.hash`. It is local to nodo, so it is not generated.
+#[derive(Clone, PartialEq, Message)]
+struct Metadata {
+    #[prost(message, optional, tag = "1")]
+    hashtag: Option<HashTag>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct HashTag {
+    #[prost(message, repeated, tag = "1")]
+    hash: Vec<Hash>,
+}
+
 fn bee_bytes(dir: &std::path::Path) -> Vec<u8> {
     let path = dir.join("fixture.bee");
     let metadata = Metadata {
@@ -31,9 +43,7 @@ fn bee_bytes(dir: &std::path::Path) -> Vec<u8> {
                 r#type: SHA3_256_TYPE.to_vec(),
                 value: ID.to_vec(),
             }],
-            ..Default::default()
         }),
-        ..Default::default()
     }
     .encode_to_vec();
     let mut buffers = serialize_part(&Part::new(1, metadata)).collect::<Vec<_>>();

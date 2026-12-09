@@ -10,16 +10,23 @@ use std::task::{Context, Poll};
 
 use bee_rpc::buffer::Buffer;
 use bee_rpc::frame::{serialize_part, ParseOptions, Parser, Part};
-use celaut_proto::celaut::instance::{Uri, UriSlot};
+use celaut_proto::celaut::chat::{ChatAck, ChatMessage, ChatThread, ChatThreadRequest};
+use celaut_proto::celaut::instance::UriSlot;
+use celaut_proto::celaut::observe::{
+    observe_event, ObserveCheckpoint, ObserveEvent, ObserveRequest,
+};
 use celaut_proto::celaut::service::{api::Slot, Api};
 use celaut_proto::celaut::{
-    configuration_file::NetworkResolution, service::Network, Amount, AmountKeyValue,
-    BalanceMovement, BalanceStatement, BalanceStatementRequest, ConfigurationFile, EstimatedCost,
-    Instance, Metrics, Peer, Refund, ServiceInstance, Sysresources, Uint64KeyValue,
+    configuration_file::NetworkResolution, service::Network, Amount, BalanceMovement,
+    BalanceStatement, BalanceStatementRequest, ConfigurationFile, Descriptor, EstimatedCost,
+    Instance, InstanceState, Layer, Peer, Policy, Rate, Refund, ServiceInstance, Signed, Uri,
 };
 use prost::Message;
 use serde_json::Value;
-use service_library::statement::{account_ref, genesis_hash, movement_hash, sign_with_seed};
+use service_library::descriptors;
+use service_library::statement::{
+    account_ref, genesis_hash, movement_hash, sign_with_seed, to_hash,
+};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tokio_stream::Stream;
@@ -39,12 +46,14 @@ const PEER_ID: &str = "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc86641
 enum Offers {
     /// It signs the offer, valid for 60 seconds.
     Valid,
-    /// It makes no promise: `valid_until` 0, no load and no signature.
+    /// It makes no promise: `valid_until` 0 (nodo signs it all the same).
     NoPromise,
     /// It signs the offer, but its time is past.
     Expired,
     /// It names a time with no signature of its own: the time was moved after the signature.
     Forged,
+    /// It signs the offer, with a load for the cpu only (`offer_honor.honored` ignores it).
+    PartLoad,
 }
 
 struct Counts {
@@ -52,7 +61,11 @@ struct Counts {
     stopped: AtomicUsize,
     offers: Offers,
     /// The `Configuration.offer` of each `StartService`, as the node got it.
-    offers_seen: std::sync::Mutex<Vec<Option<EstimatedCost>>>,
+    offers_seen: std::sync::Mutex<Vec<Option<Signed>>>,
+    /// The `Chat/Send` that reached the node.
+    chats_sent: AtomicUsize,
+    /// `GetPeerInfo` fails: the node cannot be identified.
+    no_peer_info: bool,
 }
 
 impl Default for Counts {
@@ -62,11 +75,13 @@ impl Default for Counts {
             stopped: AtomicUsize::new(0),
             offers: Offers::Valid,
             offers_seen: Default::default(),
+            chats_sent: AtomicUsize::new(0),
+            no_peer_info: false,
         }
     }
 }
 
-static ROW_TS: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+static ROW_TS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
@@ -75,38 +90,40 @@ fn unix_now() -> i64 {
         .as_secs() as i64
 }
 
-/// The offer of the node, as `generate_estimated_cost` and `signed_offer.seal` make it.
-fn node_offer(mode: Offers) -> EstimatedCost {
-    let mut offer = EstimatedCost {
+/// The offer of the node, as `generate_estimated_cost` and `signed_offer.seal` make it,
+/// with the promise `launch-load` (`terms.launch_load`).
+fn node_offer(mode: Offers) -> Signed {
+    let load: &[(&str, u64)] = if mode == Offers::PartLoad {
+        &[("cpu", 250_000)]
+    } else {
+        &[("cpu", 250_000), ("mem", 500_000), ("disk", 0)]
+    };
+    let offer = EstimatedCost {
         cost: mu(10),
         init_maintenance_cost: mu(7),
         max_maintenance_cost: mu(9),
         maintenance_seconds_loop: 60,
-        price_bounded: true,
-        price_volatility: 0.5,
-        volatility_period_seconds: 3600,
+        promises: vec![service_library::offer::launch_load(load)],
         ..Default::default()
     };
-    if mode == Offers::NoPromise {
-        return offer;
-    }
-    offer.launch_scarcity = ["cpu", "mem", "disk"]
-        .iter()
-        .map(|k| Uint64KeyValue {
-            key: (*k).into(),
-            value: Some(250_000),
-        })
-        .collect();
-    let until = if mode == Offers::Expired {
-        unix_now() - 5
-    } else {
-        unix_now() + 60
+    let until = match mode {
+        Offers::NoPromise => 0,
+        Offers::Expired => unix_now() as u64 - 5,
+        _ => unix_now() as u64 + 60,
     };
-    service_library::offer::seal_with_seed(&mut offer, until, &SEED).unwrap();
-    if mode == Offers::Forged {
-        offer.valid_until += 3600;
+    let (_, signed) = service_library::offer::seal_with_seed(&offer, until, &SEED).unwrap();
+    if mode != Offers::Forged {
+        return signed;
     }
-    offer
+    // The time moved after the signature.
+    let mut moved = service_library::offer::content(&signed).unwrap();
+    moved.valid_until += 3600;
+    let mut body = celaut_proto::celaut::signed::Body::decode(signed.body.as_slice()).unwrap();
+    body.content = moved.encode_to_vec();
+    Signed {
+        body: body.encode_to_vec(),
+        signature: signed.signature,
+    }
 }
 
 /// Every part of a request: the first piece that arrived, and the rest of the stream.
@@ -119,7 +136,7 @@ async fn all_parts(first: Buffer, request: &mut Streaming<Buffer>, accepted: &[i
     parts
 }
 
-fn instance(ip: &str, port: i32) -> Instance {
+fn instance(ip: &str, port: u32) -> Instance {
     Instance {
         api: Some(Api {
             slot: vec![Slot {
@@ -133,6 +150,7 @@ fn instance(ip: &str, port: i32) -> Instance {
             uri: vec![Uri {
                 ip: ip.into(),
                 port,
+                ..Default::default()
             }],
         }],
     }
@@ -174,7 +192,8 @@ impl tonic::server::StreamingService<Buffer> for Method {
                         .unwrap();
                     let network = Network::decode(part.data.as_slice()).unwrap();
                     // The node declared db.engine=postgresql, and refuses the rest.
-                    let body = String::from_utf8(network.formal.clone()).unwrap();
+                    let value = network.domain.as_ref().unwrap().value.clone();
+                    let body = String::from_utf8(value).unwrap();
                     if !body.lines().any(|l| l == "db.engine=postgresql") {
                         let _ = tx
                             .send(Err(Status::permission_denied("a fixed key changed")))
@@ -183,16 +202,18 @@ impl tonic::server::StreamingService<Buffer> for Method {
                     }
                     // A member with no gRPC port: postgresql, and a second port.
                     let mut member = instance("10.0.0.9", 5432);
-                    let proto = |t: &str| celaut_proto::celaut::service::api::Protocol {
-                        tags: vec![t.into()],
-                        ..Default::default()
+                    let layer = |t: &str, above: Vec<Layer>| Layer {
+                        protocol: Some(Descriptor {
+                            tags: vec![t.into()],
+                            ..Default::default()
+                        }),
+                        above,
                     };
                     // Only 5432 is declared: 9187 has no protocol, and is not guessed.
                     member.api = Some(Api {
                         slot: vec![Slot {
                             port: 5432,
-                            transport: Some(proto("tcp")),
-                            protocol_stack: vec![proto("postgresql")],
+                            protocol: vec![layer("tcp", vec![layer("postgresql", vec![])])],
                             ..Default::default()
                         }],
                         ..Default::default()
@@ -203,29 +224,39 @@ impl tonic::server::StreamingService<Buffer> for Method {
                         uri: vec![Uri {
                             ip: "10.0.0.9".into(),
                             port: 9187,
+                            ..Default::default()
                         }],
                     });
                     NetworkResolution {
-                        tags: network.tags,
+                        network: Some(network),
                         peer_instances: vec![member],
                     }
                     .encode_to_vec()
                 }
+                "/celaut.Gateway/GetPeerInfo" if counts.no_peer_info => {
+                    let _ = tx.send(Err(Status::unavailable("no peer info"))).await;
+                    return;
+                }
                 "/celaut.Gateway/GetPeerInfo" => {
-                    let rate = |key: &str, n: &str| AmountKeyValue {
-                        key: key.into(),
+                    let rate = |formal: &str, n: &str| Rate {
+                        descriptor: Some(Descriptor {
+                            formal: formal.as_bytes().to_vec(),
+                            ..Default::default()
+                        }),
                         value: Some(Amount { n: n.into() }),
+                        ..Default::default()
                     };
-                    let mut peer = Peer {
-                        signature_scheme: Some(service_library::receipt::receipt_scheme()),
+                    let peer = Peer {
+                        ts: unix_now() as u64,
                         rates: vec![
-                            rate("statement_query_mu", "100"),
-                            rate("statement_row_mu", "1"),
+                            rate(descriptors::STATEMENT_QUERY_RATE, "100"),
+                            rate(descriptors::STATEMENT_ROW_RATE, "1"),
                         ],
                         ..Default::default()
                     };
-                    service_library::peer::sign_with_seed(&mut peer, unix_now(), &SEED).unwrap();
-                    peer.encode_to_vec()
+                    service_library::peer::sign_with_seed(&peer, &SEED)
+                        .unwrap()
+                        .encode_to_vec()
                 }
                 "/celaut.Gateway/GetBalanceStatement" => {
                     let mut parser = Parser::new(ParseOptions::accepting([1]));
@@ -240,25 +271,35 @@ impl tonic::server::StreamingService<Buffer> for Method {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap()
-                        .as_secs() as i64;
+                        .as_secs();
                     let account = account_ref(&request.token);
+                    let credit = descriptors::MOVEMENT_KINDS
+                        .iter()
+                        .find(|(stem, _)| *stem == "credit")
+                        .unwrap()
+                        .1;
                     let row = BalanceMovement {
                         seq: 1,
                         // The same date at every read: the hash of a row covers it.
                         ts: *ROW_TS.get_or_init(|| now - 10),
                         amount: mu(42),
                         balance_after: mu(42),
-                        kind: "credit".into(),
-                        instance_ref: String::new(),
-                        detail: String::new(),
-                        prev_hash: genesis_hash(&account),
+                        kind: Some(Policy {
+                            descriptor: Some(Descriptor {
+                                formal: credit.as_bytes().to_vec(),
+                                ..Default::default()
+                            }),
+                            value: Vec::new(),
+                        }),
+                        instance_ref: None,
+                        prev_hash: to_hash(&genesis_hash(&account)),
                     };
-                    let mut statement = BalanceStatement {
-                        account_ref: account,
+                    let statement = BalanceStatement {
+                        account_ref: to_hash(&account),
                         from_seq: request.from_seq,
                         to_seq: request.to_seq,
                         head_seq: 1,
-                        head_hash: movement_hash(&row),
+                        head_hash: to_hash(&movement_hash(&row)),
                         movements: if request.from_seq == 1 {
                             vec![row]
                         } else {
@@ -269,8 +310,7 @@ impl tonic::server::StreamingService<Buffer> for Method {
                         ts: now,
                         ..Default::default()
                     };
-                    sign_with_seed(&mut statement, &SEED).unwrap();
-                    statement.encode_to_vec()
+                    sign_with_seed(&statement, &SEED).unwrap().1.encode_to_vec()
                 }
                 "/celaut.Gateway/GetServiceEstimatedCost" => {
                     node_offer(counts.offers).encode_to_vec()
@@ -288,53 +328,19 @@ impl tonic::server::StreamingService<Buffer> for Method {
                     let n = counts.started.fetch_add(1, Ordering::SeqCst);
                     ServiceInstance {
                         token: format!("token-{n}"),
-                        instance: Some(instance("10.0.0.9", 9000 + n as i32)),
+                        instance: Some(instance("10.0.0.9", 9000 + n as u32)),
+                        envs_salt: Vec::new(),
                         receipt: None,
                     }
                     .encode_to_vec()
-                }
-                "/celaut.Gateway/Observe" => {
-                    use celaut_proto::celaut::observe_event::{Packet, Payload, Session};
-                    use celaut_proto::celaut::ObserveEvent;
-                    let events = [
-                        ObserveEvent {
-                            time: "10:00:00".into(),
-                            kind: "session".into(),
-                            payload: Some(Payload::Session(Session {
-                                instance_id: "token-0".into(),
-                                tag: "ping".into(),
-                                capture_mode: "pcap".into(),
-                                ..Default::default()
-                            })),
-                        },
-                        ObserveEvent {
-                            time: "10:00:01".into(),
-                            kind: "packet".into(),
-                            payload: Some(Payload::Packet(Packet {
-                                direction: "IN".into(),
-                                protocol: "tcp".into(),
-                                src: "93.184.216.34:80".into(),
-                                peer_kind: "external".into(),
-                                peer_host: "93.184.216.34".into(),
-                                raw_frame: vec![1, 2, 3],
-                                ..Default::default()
-                            })),
-                        },
-                    ];
-                    for e in events {
-                        for b in serialize_part(&Part::new(1, e.encode_to_vec())) {
-                            let _ = tx.send(Ok(b)).await;
-                        }
-                    }
-                    return;
                 }
                 "/celaut.Gateway/StopService" => {
                     counts.stopped.fetch_add(1, Ordering::SeqCst);
                     Refund { amount: mu(7) }.encode_to_vec()
                 }
-                "/celaut.Gateway/GetMetrics" => Metrics {
+                "/celaut.Gateway/GetMetrics" => InstanceState {
                     balance: mu(42),
-                    suspended: false,
+                    ..Default::default()
                 }
                 .encode_to_vec(),
                 other => {
@@ -374,21 +380,247 @@ where
     }
 }
 
+/// The extension `celaut.observe.Observe` of the node (`contract/extensions/observe.proto`):
+/// plain gRPC. `Watch` sends a session, a packet and a receipt, then ends.
+#[derive(Clone)]
+struct Observe;
+
+impl tonic::server::NamedService for Observe {
+    const NAME: &'static str = "celaut.observe.Observe";
+}
+
+struct Watch;
+
+type Events = Pin<Box<dyn Stream<Item = Result<ObserveEvent, Status>> + Send>>;
+
+/// A valid `Signed` `ObserveCheckpoint` of the key `SEED` (`execution_receipt._shape`).
+fn observe_checkpoint() -> Signed {
+    let blake2b =
+        |data: &[u8]| hex::decode(service_library::receipt::blake2b_256_hex(data)).unwrap();
+    let hash = |data: &[u8]| {
+        Some(celaut_proto::celaut::Hash {
+            r#type: blake2b(b""),
+            value: blake2b(data),
+        })
+    };
+    let chain = |head: &[u8]| {
+        Some(celaut_proto::celaut::EventChain {
+            events: 0,
+            bytes: 0,
+            head: hash(head),
+        })
+    };
+    let checkpoint = ObserveCheckpoint {
+        ts: 1,
+        execution_name: hash(b"name"),
+        session: vec![7; 16],
+        seq: 1,
+        close: false,
+        into_instance: chain(b"in"),
+        from_instance: chain(b"out"),
+        coverage: "counters-only".into(),
+        capture_mode: "counters".into(),
+        degraded_reason: String::new(),
+    };
+    service_library::signing::seal(
+        &SEED,
+        "celaut.observe.ObserveCheckpoint",
+        checkpoint.encode_to_vec(),
+    )
+    .unwrap()
+}
+
+impl tonic::server::ServerStreamingService<ObserveRequest> for Watch {
+    type Response = ObserveEvent;
+    type ResponseStream = Events;
+    type Future = BoxFuture<tonic::Response<Events>, Status>;
+
+    fn call(&mut self, request: tonic::Request<ObserveRequest>) -> Self::Future {
+        use observe_event::{Packet, Payload, Session};
+        let request = request.into_inner();
+        let event = |kind: &str, payload: Payload| ObserveEvent {
+            time: "12:00:00".into(),
+            kind: kind.into(),
+            payload: Some(payload),
+        };
+        let mut events = vec![event(
+            "session",
+            Payload::Session(Session {
+                instance_id: request.instance_id.clone(),
+                capture_mode: "pcap".into(),
+                ..Default::default()
+            }),
+        )];
+        if request.include_packets {
+            events.push(event(
+                "packet",
+                Payload::Packet(Packet {
+                    direction: "IN".into(),
+                    peer_kind: "external".into(),
+                    peer_host: "93.184.216.34".into(),
+                    raw_frame: vec![1, 2, 3],
+                    ..Default::default()
+                }),
+            ));
+        }
+        if request.include_receipts {
+            events.push(event("receipt", Payload::Receipt(observe_checkpoint())));
+        }
+        Box::pin(async move {
+            let stream: Events = Box::pin(tokio_stream::iter(events.into_iter().map(Ok)));
+            Ok(tonic::Response::new(stream))
+        })
+    }
+}
+
+impl<B> Service<http::Request<B>> for Observe
+where
+    B: Body + Send + 'static,
+    B::Error: Into<StdError> + Send + 'static,
+{
+    type Response = http::Response<tonic::body::Body>;
+    type Error = Infallible;
+    type Future = BoxFuture<Self::Response, Self::Error>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: http::Request<B>) -> Self::Future {
+        Box::pin(async move {
+            let codec = tonic_prost::ProstCodec::<ObserveEvent, ObserveRequest>::default();
+            Ok(tonic::server::Grpc::new(codec)
+                .server_streaming(Watch, request)
+                .await)
+        })
+    }
+}
+
+/// The entries of `node_chat.json`, made by nodo c2a61f6f (`chat_entries`).
+fn nodo_chat() -> Value {
+    serde_json::from_str(include_str!(
+        "../../service-library/tests/data/node_chat.json"
+    ))
+    .unwrap()
+}
+
+fn nodo_chat_bytes(key: &str) -> Vec<u8> {
+    let v = nodo_chat();
+    let text = match key {
+        "thread" => v["thread"].as_str().unwrap().to_string(),
+        _ => v["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == key)
+            .unwrap()["bytes"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    };
+    hex::decode(text).unwrap()
+}
+
+/// The chat of the node: `Send` stores each message and gives the first entry of
+/// `node_chat.json` as its receipt; `GetThread` gives the thread of `node_chat.json`.
+#[derive(Clone)]
+struct Chat(Arc<Counts>);
+
+impl tonic::server::NamedService for Chat {
+    const NAME: &'static str = "celaut.chat.Chat";
+}
+
+struct ChatSend(Arc<Counts>);
+
+impl tonic::server::UnaryService<ChatMessage> for ChatSend {
+    type Response = ChatAck;
+    type Future = BoxFuture<tonic::Response<ChatAck>, Status>;
+
+    fn call(&mut self, _request: tonic::Request<ChatMessage>) -> Self::Future {
+        self.0.chats_sent.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(tonic::Response::new(ChatAck {
+                stored: true,
+                reason: String::new(),
+                entry: Some(Signed::decode(nodo_chat_bytes("first").as_slice()).unwrap()),
+            }))
+        })
+    }
+}
+
+struct ChatGetThread;
+
+impl tonic::server::UnaryService<ChatThreadRequest> for ChatGetThread {
+    type Response = ChatThread;
+    type Future = BoxFuture<tonic::Response<ChatThread>, Status>;
+
+    fn call(&mut self, _request: tonic::Request<ChatThreadRequest>) -> Self::Future {
+        Box::pin(async move {
+            Ok(tonic::Response::new(
+                ChatThread::decode(nodo_chat_bytes("thread").as_slice()).unwrap(),
+            ))
+        })
+    }
+}
+
+impl<B> Service<http::Request<B>> for Chat
+where
+    B: Body + Send + 'static,
+    B::Error: Into<StdError> + Send + 'static,
+{
+    type Response = http::Response<tonic::body::Body>;
+    type Error = Infallible;
+    type Future = BoxFuture<Self::Response, Self::Error>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: http::Request<B>) -> Self::Future {
+        let path = request.uri().path().to_string();
+        let counts = self.0.clone();
+        Box::pin(async move {
+            Ok(match path.as_str() {
+                "/celaut.chat.Chat/Send" => {
+                    let codec = tonic_prost::ProstCodec::<ChatAck, ChatMessage>::default();
+                    tonic::server::Grpc::new(codec)
+                        .unary(ChatSend(counts), request)
+                        .await
+                }
+                "/celaut.chat.Chat/GetThread" => {
+                    let codec = tonic_prost::ProstCodec::<ChatThread, ChatThreadRequest>::default();
+                    tonic::server::Grpc::new(codec)
+                        .unary(ChatGetThread, request)
+                        .await
+                }
+                other => Status::unimplemented(other.to_string()).into_http(),
+            })
+        })
+    }
+}
+
 /// A node, and a directory with its `__config__` and the pool file.
 async fn node() -> (Arc<Counts>, PathBuf) {
     node_with(Offers::Valid).await
 }
 
 async fn node_with(offers: Offers) -> (Arc<Counts>, PathBuf) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let counts = Arc::new(Counts {
+    serve(Counts {
         offers,
         ..Default::default()
-    });
+    })
+    .await
+}
+
+async fn serve(counts: Counts) -> (Arc<Counts>, PathBuf) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let counts = Arc::new(counts);
     tokio::spawn(
         tonic::transport::Server::builder()
             .add_service(Server(counts.clone()))
+            .add_service(Observe)
+            .add_service(Chat(counts.clone()))
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
     (counts, dir_for(port))
@@ -404,10 +636,7 @@ fn dir_for(port: u16) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     let file = ConfigurationFile {
         gateway: Some(instance("127.0.0.1", port.into())),
-        initial_sysresources: Some(Sysresources {
-            mem_limit: Some(1 << 20),
-            ..Default::default()
-        }),
+        initial_resources: vec![service_library::resources::memory_quantity(1 << 20)],
         ..Default::default()
     };
     std::fs::write(dir.join("__config__"), file.encode_to_vec()).unwrap();
@@ -447,11 +676,13 @@ async fn cost_gives_the_signed_offer_and_checks_it() {
     assert_eq!(offer["usable"], true);
     assert_eq!(offer["fault"], Value::Null);
     assert_eq!(offer["launch_scarcity_ppm"]["cpu"], 250_000);
-    // The hex is the EstimatedCost, with the signature that verifies for the node.
+    assert_eq!(offer["launch_scarcity_ppm"]["mem"], 500_000);
+    assert_eq!(offer["launch_scarcity_ppm"]["disk"], 0);
+    // The hex is the Signed offer, with the signature that verifies for the node.
     let bytes = hex::decode(offer["hex"].as_str().unwrap()).unwrap();
-    let kept = EstimatedCost::decode(bytes.as_slice()).unwrap();
-    assert!(service_library::offer::signature_verifies(&kept, PEER_ID));
-    assert_eq!(kept.valid_until, offer["valid_until"].as_i64().unwrap());
+    let kept = Signed::decode(bytes.as_slice()).unwrap();
+    let cost = service_library::offer::verify(&kept, PEER_ID).unwrap();
+    assert_eq!(cost.valid_until, offer["valid_until"].as_u64().unwrap());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -461,6 +692,7 @@ async fn cost_says_that_an_offer_is_not_usable_and_why() {
         (Offers::NoPromise, "no promise"),
         (Offers::Expired, "past its valid_until"),
         (Offers::Forged, "not signed"),
+        (Offers::PartLoad, "no load for mem"),
     ] {
         let (_, dir) = node_with(mode).await;
         let (code, cost) = celaut(&dir, &[&["cost"][..], &DEP].concat()).await;
@@ -483,8 +715,8 @@ async fn acquire_with_use_offer_sends_the_signed_offer_in_the_configuration() {
     let offer = seen[0]
         .clone()
         .expect("the node got the offer in Configuration.offer");
-    assert!(service_library::offer::signature_verifies(&offer, PEER_ID));
-    assert!(offer.valid_until > unix_now());
+    let cost = service_library::offer::verify(&offer, PEER_ID).unwrap();
+    assert!(cost.valid_until > unix_now() as u64);
     // The pool keeps one instance for the configuration: the offer does not split it.
     let (_, release) = celaut(&dir, &["release", &got["lease"].to_string()]).await;
     let _ = release;
@@ -682,7 +914,8 @@ async fn resolve_gives_every_slot_of_a_member_with_its_internal_port() {
     )
     .await;
     assert_eq!(code, 0, "{out}");
-    assert_eq!(out["tags"][0], "postgres:personal-nutrition");
+    // The tags of the kind of the domain, not the tag of service.json.
+    assert_eq!(out["tags"][0], "celaut-instances");
     let slots = &out["peers"][0]["slots"];
     assert_eq!(slots[0]["internal_port"], 5432);
     assert_eq!(slots[0]["uris"][0], "10.0.0.9:5432");
@@ -723,6 +956,10 @@ async fn resolve_refuses_an_unfilled_variable_before_the_node_and_a_changed_key_
 
     let (code, error) = celaut(&dir, &["resolve", "--formal", "a=b"]).await;
     assert_eq!(code, 2, "{error}");
+    let (code, error) = celaut(&dir, &["resolve", "--tag", "a", "--tag", "b"]).await;
+    assert_eq!(code, 2, "{error}");
+    let (code, error) = celaut(&dir, &["resolve", "--tag", "t", "--prose", "p"]).await;
+    assert_eq!(code, 2, "{error}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -750,7 +987,16 @@ async fn config_keeps_every_slot_of_a_member_that_has_no_grpc_port() {
     member.api = None;
     member.uri_slot[0].internal_port = 5432;
     file.network_resolution = vec![NetworkResolution {
-        tags: vec!["postgres:x".into()],
+        network: Some(Network {
+            domain: Some(Policy {
+                descriptor: Some(Descriptor {
+                    tags: vec!["postgres:x".into()],
+                    ..Default::default()
+                }),
+                value: Vec::new(),
+            }),
+            ..Default::default()
+        }),
         peer_instances: vec![member],
     }];
     std::fs::write(dir.join("__config__"), file.encode_to_vec()).unwrap();
@@ -833,7 +1079,7 @@ async fn observe_gives_the_fields_of_each_event_as_json() {
         .arg(dir.join("__config__"))
         .arg("--state")
         .arg(dir.join("pool.json"))
-        .args(["observe", &lease, "--packets"])
+        .args(["observe", &lease, "--packets", "--receipts"])
         .output()
         .await
         .unwrap();
@@ -849,7 +1095,7 @@ async fn observe_gives_the_fields_of_each_event_as_json() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 3);
     assert_eq!(lines[0]["kind"], "session");
     assert_eq!(lines[0]["data"]["capture_mode"], "pcap");
     assert_eq!(lines[0]["data"]["instance_id"], "token-0");
@@ -862,6 +1108,13 @@ async fn observe_gives_the_fields_of_each_event_as_json() {
         "the frame bytes are left out"
     );
     assert!(lines[1]["payload"].is_string(), "the old field stays");
+    // The receipt is a Signed ObserveCheckpoint, read and checked as nodo reads it.
+    assert_eq!(lines[2]["kind"], "receipt");
+    assert_eq!(lines[2]["data"]["plane"], "observe");
+    assert_eq!(lines[2]["data"]["kind"], "checkpoint");
+    assert_eq!(lines[2]["data"]["coverage"], "counters-only");
+    assert_eq!(lines[2]["data"]["seq"], 1);
+    assert_eq!(lines[2]["data"]["problems"], serde_json::json!([]));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1160,4 +1413,114 @@ async fn a_type_id_that_is_not_64_hex_characters_is_refused() {
     }
     let (code, _, stderr) = objectives(&["--result-type-id", "nope"]).await;
     assert_eq!(code, 1, "{stderr}");
+}
+
+/// `thread` reads the thread of the client and checks each entry as nodo checks it
+/// (`chat_signature.open_entry`): with the node that signed them pinned, every entry is
+/// read; with another node pinned, none is.
+#[tokio::test]
+async fn thread_reads_each_entry_that_the_node_signed_for_the_client() {
+    let (_, dir) = node().await;
+    let v = nodo_chat();
+    let peer = v["peer_id"].as_str().unwrap();
+    let (code, out) = celaut(
+        &dir,
+        &["--peer-id", peer, "thread", "--client-id", "client-1"],
+    )
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["latest"], 2);
+    assert_eq!(out["client_ref"], v["client_ref"]);
+    let entries = out["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1]["body"], "hello, how can I help?");
+    assert_eq!(entries[1]["from_operator"], true);
+    assert!(entries.iter().all(|e| e["fault"].is_null()));
+    let other = "ab".repeat(32);
+    let (code, out) = celaut(
+        &dir,
+        &["--peer-id", &other, "thread", "--client-id", "client-1"],
+    )
+    .await;
+    assert_eq!(code, 0, "{out}");
+    for e in out["entries"].as_array().unwrap() {
+        assert!(e["body"].is_null());
+        assert!(
+            e["fault"].as_str().unwrap().contains("not by the node"),
+            "{e}"
+        );
+    }
+    let (code, _) = celaut(&dir, &["thread", "--client-id", "client-1", "--after", "x"]).await;
+    assert_eq!(code, 2);
+}
+
+/// `chat` reads the receipt of the node only when the node signed it for the client.
+#[tokio::test]
+async fn chat_reads_the_receipt_only_for_the_client() {
+    let (_, dir) = node().await;
+    let v = nodo_chat();
+    let peer = v["peer_id"].as_str().unwrap();
+    let (code, out) = celaut(
+        &dir,
+        &[
+            "--peer-id",
+            peer,
+            "chat",
+            "--client-id",
+            "client-1",
+            "hello",
+        ],
+    )
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        (out["conversation"].clone(), out["sequence"].clone()),
+        (1.into(), 1.into())
+    );
+    assert!(out["fault"].is_null());
+    let (code, out) = celaut(
+        &dir,
+        &[
+            "--peer-id",
+            peer,
+            "chat",
+            "--client-id",
+            "client-2",
+            "hello",
+        ],
+    )
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert!(out["sequence"].is_null());
+    assert!(
+        out["fault"].as_str().unwrap().contains("of the client"),
+        "{out}"
+    );
+}
+
+/// With no `--peer-id`, `chat` finds the key of the node before it sends: a node that cannot
+/// be identified gets no message, so a retry does not send it twice.
+#[tokio::test]
+async fn chat_sends_nothing_to_a_node_that_cannot_be_identified() {
+    let (counts, dir) = serve(Counts {
+        no_peer_info: true,
+        ..Default::default()
+    })
+    .await;
+    let (code, out) = celaut(&dir, &["chat", "--client-id", "client-1", "hello"]).await;
+    assert_eq!(code, 3, "{out}");
+    assert_eq!(counts.chats_sent.load(Ordering::SeqCst), 0);
+    // The same node with the key given: the message goes.
+    let peer = nodo_chat()["peer_id"].as_str().unwrap().to_string();
+    let args = [
+        "--peer-id",
+        &peer,
+        "chat",
+        "--client-id",
+        "client-1",
+        "hello",
+    ];
+    let (code, out) = celaut(&dir, &args).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(counts.chats_sent.load(Ordering::SeqCst), 1);
 }

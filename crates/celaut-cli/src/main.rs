@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use celaut_proto::celaut::observe_event;
+use celaut_proto::celaut::observe::observe_event;
 use celaut_proto::celaut::{
-    Amount, BytesKeyValue, Configuration, EstimatedCost, ServiceInstance as Started,
+    Amount, BytesKeyValue, Configuration, ServiceInstance as Started, Signed,
 };
 use prost::Message;
 use serde_json::{json, Value};
+use service_library::chat;
 use service_library::config::{grpc_uri, NodeConfig, DEFAULT_CONFIG_PATH};
 use service_library::gateway::{amount, Gateway, Node};
 use service_library::manager::tcp_is_alive;
@@ -26,6 +27,7 @@ use service_library::observe::ObserveOptions;
 use service_library::offer::{self, CheckedOffer, OfferFault};
 use service_library::package::{self, PackageInfo};
 use service_library::packer::Packer;
+use service_library::receipt;
 use service_library::resources::Resizer;
 use service_library::statement::{KeptHead, StatementError};
 use service_library::verifier::{Expectation, Verifier, VerifierConfig, VerifierError};
@@ -97,11 +99,27 @@ Commands:
                                instance of the pool within the time of the notice (it ends
                                after the first): {..., stopped, leaked}
   resize    --mem BYTES        ask the node for a memory limit for this service
-  resolve   --tag T... [--formal K=V]... [--protocol P]... [--prose TEXT]
-                               the members of a network: {tags, peers}. The node also
-                               opens their addresses in your firewall (a grant)
-  chat      --client-id ID [--conversation C] <text>
-                               a message to the operator of the node
+  resolve   --tag T [--formal K=V]... [--protocol P]...
+                               the members of a network: {tags, peers}. T is one tag of
+                               service.json (*, pow:<chain>, a host name or a name); tags
+                               are the tags of the kind of the domain; peers are all the
+                               members, local instances and peers, each with its slots.
+                               --protocol P, bottom first, are the protocols above tcp
+                               that a slot must speak (not tcp, udp or tor-onion-v3).
+                               The node also opens their addresses in your firewall (a
+                               grant)
+  chat      --client-id ID [--conversation N] [--topic T] <text>
+                               a message to the operator of the node, in the conversation N
+                               (0 or none opens one, named by T): {stored, reason,
+                               conversation, sequence, entry, fault}. entry is the Signed
+                               ChatEntry of the node (hex), its receipt; conversation and
+                               sequence are read only if the node signed it for ID (fault
+                               says why not)
+  thread    --client-id ID [--after N]
+                               the messages of ID in all its conversations, with a sequence
+                               more than N (0): {latest, peer_id, client_ref, entries}; each
+                               entry {sequence, conversation, from_operator, ts, body, fault,
+                               entry} is read only if the node signed it for ID
 
 DEP, one of:
   --name NAME                  an entry of <root>/.dependencies, carried under <root>
@@ -312,7 +330,7 @@ fn configuration(args: &Args) -> Res<Configuration> {
     Ok(Configuration {
         environment_variables: env,
         initial_mu,
-        offer: None,
+        ..Default::default()
     })
 }
 
@@ -418,6 +436,7 @@ impl Context {
         let initial = dep.configuration.initial_mu.as_ref().map(|a| a.n.as_str());
         let faults = service_library::receipt::check_start(
             receipt,
+            &started.envs_salt,
             self.peer_id.as_deref(),
             &started.token,
             &dep.id,
@@ -574,26 +593,26 @@ fn members(instances: &[celaut_proto::celaut::Instance]) -> Vec<Value> {
 /// What a caller can say of the offer that the node gave, as JSON.
 fn offer_json(checked: &CheckedOffer) -> Value {
     let cost = &checked.cost;
-    let load: serde_json::Map<String, Value> = offer::scarcity_of(cost)
+    let load: serde_json::Map<String, Value> = offer::launch_scarcity(cost)
         .into_iter()
-        .map(|(k, v)| (k, json!(v)))
+        .map(|(k, v)| (k.to_string(), json!(v)))
         .collect();
     let mut answer = json!({
         "promise": cost.valid_until > 0,
         "valid_until": cost.valid_until,
-        "signed": !cost.signature.is_empty(),
+        "signed": !checked.offer.signature.is_empty(),
         "usable": checked.is_usable(),
         "fault": checked.verdict.as_ref().err().map(|e| e.to_string()),
         "launch_scarcity_ppm": load,
     });
     if cost.valid_until > 0 {
-        // The bytes of the EstimatedCost, to give back with `acquire --offer`.
-        answer["hex"] = json!(hex::encode(cost.encode_to_vec()));
+        // The bytes of the Signed offer, to give back with `acquire --offer`.
+        answer["hex"] = json!(hex::encode(checked.offer.encode_to_vec()));
     }
     answer
 }
 
-/// `--offer HEX|@FILE` is an `EstimatedCost` that the caller kept. `--use-offer` asks the
+/// `--offer HEX|@FILE` is a `Signed` `EstimatedCost` that the caller kept. `--use-offer` asks the
 /// node for one now. Either way the offer goes in `Configuration.offer` of `dep` only if the
 /// node would keep its price: it has a `valid_until` that is not past, and the signature of the
 /// node. An offer that the node would ignore is an error, except a node that makes no promise
@@ -613,16 +632,19 @@ async fn attach_offer(args: &Args, gateway: &Gateway, dep: &mut Dep) -> Res<Opti
                     }
                 })?,
             None => hex::decode(source.trim())
-                .map_err(|_| usage("--offer is the hex of an EstimatedCost, or @FILE"))?,
+                .map_err(|_| usage("--offer is the hex of a Signed EstimatedCost, or @FILE"))?,
         };
-        let cost = EstimatedCost::decode(bytes.as_slice())
-            .map_err(|e| usage(format!("--offer is not an EstimatedCost: {e}")))?;
+        let signed = Signed::decode(bytes.as_slice())
+            .map_err(|e| usage(format!("--offer is not a Signed: {e}")))?;
+        let cost = offer::content(&signed)
+            .ok_or_else(|| usage("--offer is not a Signed EstimatedCost".to_string()))?;
         let peer_id = match gateway.peer_id() {
             Some(pinned) => pinned.to_string(),
-            None => gateway.verified_peer_info().await?.public_key,
+            None => gateway.verified_peer_info().await?.0,
         };
         let checked = CheckedOffer {
-            verdict: offer::check(&cost, &peer_id, now),
+            verdict: offer::check(&signed, &peer_id, now).map(|_| ()),
+            offer: signed,
             cost,
             peer_id,
         };
@@ -658,13 +680,20 @@ fn finish_offer(
     Ok(Some(status))
 }
 
+/// The tags of the domain of a network (`Service.Network.domain`), for the output.
+fn domain_tags(network: Option<&celaut_proto::celaut::service::Network>) -> Vec<String> {
+    network
+        .and_then(|n| n.domain.as_ref())
+        .and_then(|d| d.descriptor.as_ref())
+        .map(|d| d.tags.clone())
+        .unwrap_or_default()
+}
+
 fn mu(a: Option<&Amount>) -> Res<String> {
     Ok(amount(a)?.to_string())
 }
 
-/// The fields of an event of `observe`, as JSON for a service in any language. The bytes of a
-/// captured frame (`raw_frame`) are left out: a service that needs them reads the stream with
-/// the library.
+/// The fields of an event of `observe`, for a reader (`contract/extensions/observe.proto`).
 fn event_data(payload: &observe_event::Payload) -> Value {
     use observe_event::Payload;
     match payload {
@@ -680,6 +709,7 @@ fn event_data(payload: &observe_event::Payload) -> Value {
         Payload::Metrics(m) => json!({
             "alive": m.alive,
             "cpu_percent": m.cpu_percent,
+            "cpu_peak_percent": m.cpu_peak_percent,
             "mem_bytes": m.mem_bytes,
             "mem_peak_bytes": m.mem_peak_bytes,
             "disk_read_bytes": m.disk_read_bytes,
@@ -707,14 +737,19 @@ fn event_data(payload: &observe_event::Payload) -> Value {
             "frame_timestamp": p.frame_timestamp,
         }),
         Payload::Notice(n) => json!({ "message": n.message, "degraded": n.degraded }),
-        Payload::Receipt(r) => json!({
-            "kind": r.kind,
-            "plane": r.plane,
-            "seq": r.seq,
-            "coverage": r.coverage,
-            "capture_mode": r.capture_mode,
-            "degraded_reason": r.degraded_reason,
-        }),
+        // A Signed ObserveCheckpoint: its fields, and why it is not valid (empty: valid).
+        Payload::Receipt(r) => match receipt::read(r) {
+            Some(c) => json!({
+                "kind": c.kind,
+                "plane": c.plane,
+                "seq": c.seq,
+                "coverage": c.coverage,
+                "capture_mode": c.capture_mode,
+                "degraded_reason": c.degraded_reason,
+                "problems": receipt::problems(r, None, None, None),
+            }),
+            None => json!({ "problems": receipt::problems(r, None, None, None) }),
+        },
     }
 }
 
@@ -745,7 +780,7 @@ async fn run(args: Args) -> Res<Value> {
                         .filter_map(|i| grpc_uri(i).ok())
                         .collect();
                     json!({
-                        "tags": n.tags,
+                        "tags": domain_tags(n.network.as_ref()),
                         "peers": peers,
                         "members": members(&n.peer_instances),
                     })
@@ -1017,7 +1052,7 @@ async fn run(args: Args) -> Res<Value> {
         "metrics" => {
             let token = ctx.token(args.lease()?)?;
             let m = ctx.gateway()?.metrics(&token).await?;
-            Ok(json!({ "balance_mu": mu(m.balance.as_ref())?, "suspended": m.suspended }))
+            Ok(json!({ "balance_mu": mu(m.balance.as_ref())?, "hibernated": m.hibernated }))
         }
         "verify" => {
             let budget = args.number::<u128>("budget")?.ok_or_else(|| {
@@ -1104,7 +1139,7 @@ async fn run(args: Args) -> Res<Value> {
                 .collect();
             let (spent, left) = verifier.budget();
             Ok(json!({
-                "account_ref": read.statement.account_ref,
+                "account_ref": service_library::statement::hex_of(&read.statement.account_ref),
                 "balance_mu": read.balance.to_string(),
                 "head": { "seq": read.head.seq, "hash": read.head.hash },
                 // What `--head` takes in the next read.
@@ -1125,7 +1160,7 @@ async fn run(args: Args) -> Res<Value> {
                 .parse()
                 .map_err(|_| usage(format!("{text:?} is not a number of MU")))?;
             let out = ctx.gateway()?.modify_deposit(&token, difference).await?;
-            Ok(json!({ "success": out.success, "message": out.message }))
+            Ok(json!({ "success": out.accepted, "message": out.reason }))
         }
         "tunnel" => {
             let token = ctx.token(args.lease()?)?;
@@ -1209,8 +1244,13 @@ async fn run(args: Args) -> Res<Value> {
         }
         "resolve" => {
             let tags: Vec<&str> = args.values("tag").collect();
-            if tags.is_empty() {
-                return Err(usage("resolve needs --tag"));
+            let [tag] = tags[..] else {
+                return Err(usage("resolve needs one --tag: one tag is one domain"));
+            };
+            if args.value("prose").is_some() {
+                return Err(usage(
+                    "resolve takes no --prose: the formal of the kind of the domain decides",
+                ));
             }
             let mut pairs = Vec::new();
             for pair in args.values("formal") {
@@ -1220,15 +1260,10 @@ async fn run(args: Args) -> Res<Value> {
                 );
             }
             let protocols: Vec<&str> = args.values("protocol").collect();
-            let request = network::request(
-                &tags,
-                args.value("prose").unwrap_or_default(),
-                &pairs,
-                &protocols,
-            )?;
+            let request = network::request(tag, &pairs, &protocols)?;
             let resolved = ctx.gateway()?.resolve_network(request).await?;
             Ok(json!({
-                "tags": resolved.tags,
+                "tags": domain_tags(resolved.network.as_ref()),
                 "peers": members(&resolved.peer_instances),
             }))
         }
@@ -1236,12 +1271,69 @@ async fn run(args: Args) -> Res<Value> {
             let client_id = args
                 .value("client-id")
                 .ok_or_else(|| usage("chat needs --client-id"))?;
+            let conversation = match args.value("conversation") {
+                Some(n) => n
+                    .parse::<u64>()
+                    .map_err(|_| usage("--conversation is a number"))?,
+                None => 0,
+            };
             let body = args.words[1..].join(" ");
-            let ack = ctx
-                .gateway()?
-                .chat(client_id, &body, args.value("conversation"))
+            let gateway = ctx.gateway()?;
+            // The node is known before the message goes: a lookup that fails after a
+            // stored message would lose its receipt, and a retry would send it twice
+            // (nodo src/manager/chat.py:open_conversation knows its peer_id before
+            // _send_to_peer).
+            let peer_id = gateway.node_peer_id().await?;
+            let ack = gateway
+                .chat(client_id, &body, conversation, args.value("topic"))
                 .await?;
-            Ok(json!({ "stored": ack.stored, "reason": ack.reason }))
+            // The entry is read only when the node signed it for this client
+            // (`chat_signature.open_entry`).
+            let verdict = ack
+                .entry
+                .as_ref()
+                .map(|signed| chat::open_entry(signed, &chat::client_ref(client_id), &peer_id));
+            let entry = verdict.as_ref().and_then(|v| v.as_ref().ok());
+            Ok(json!({
+                "stored": ack.stored,
+                "reason": ack.reason,
+                "conversation": entry.map(|e| e.conversation_id),
+                "sequence": entry.map(|e| e.sequence),
+                "entry": ack.entry.map(|e| hex::encode(e.encode_to_vec())),
+                "fault": verdict.and_then(|v| v.err()).map(|e| e.to_string()),
+            }))
+        }
+        "thread" => {
+            let client_id = args
+                .value("client-id")
+                .ok_or_else(|| usage("thread needs --client-id"))?;
+            let after = match args.value("after") {
+                Some(n) => n.parse::<u64>().map_err(|_| usage("--after is a number"))?,
+                None => 0,
+            };
+            let thread = ctx.gateway()?.chat_thread(client_id, after).await?;
+            let entries: Vec<Value> = thread
+                .entries
+                .iter()
+                .map(|e| {
+                    let entry = e.verdict.as_ref().ok();
+                    json!({
+                        "sequence": entry.map(|x| x.sequence),
+                        "conversation": entry.map(|x| x.conversation_id),
+                        "from_operator": entry.map(|x| x.from_operator),
+                        "ts": entry.map(|x| x.ts),
+                        "body": entry.map(|x| x.body.clone()),
+                        "fault": e.verdict.as_ref().err().map(|f| f.to_string()),
+                        "entry": hex::encode(e.signed.encode_to_vec()),
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "latest": thread.latest,
+                "peer_id": thread.peer_id,
+                "client_ref": thread.client_ref,
+                "entries": entries,
+            }))
         }
         other => Err(usage(format!("{other:?} is not a command (see --help)"))),
     }

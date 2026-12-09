@@ -22,11 +22,40 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use celaut_proto::celaut::Sysresources;
+use celaut_proto::celaut::{Descriptor, Quantity};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::gateway::{amount, Gateway};
 use crate::Error;
+
+/// The formal of the memory: the bytes after `=== formal` of
+/// `contract/descriptors/quantities/resources/memory.descriptor` (nodo c2a61f6f,
+/// `quantities.MEMORY_FORMAL`). The value is in bytes.
+pub const MEMORY_FORMAL: &str = "class=resource\nfloor=the node can give more than the value; StartReceipt.reserved gives what it gave\nmeasure=the RAM (the concept 0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:2bace50dc7ac6964c11c5403a51dc3072262530e65cd1f5d3ae170689f82f316) of the guest (the concept 0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:1c54eb5df791b5a650f02bf768f19afb1362db5421b2cc6f68baa7c7a29a0a33) that the processes of the instance can use at one time, as a total for the instance, not per core; the memory that the kernel of the guest uses for itself is not counted, and the node adds it when it boots the guest; swap space (memory that the kernel keeps on a block device, the concept 0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:197fc74170a333b6ccf7151c2816baa3d55e19eb075a0e9456c4ea110dc091aa, or in a file when the RAM is full) is not counted\nname=memory\nunit=byte";
+
+/// A quantity of `bytes` of memory (nodo `quantities.resource("memory", value)`). Only the
+/// formal names the resource: the tags and the prose never decide.
+pub fn memory_quantity(bytes: u64) -> Quantity {
+    Quantity {
+        descriptor: Some(Descriptor {
+            tags: vec!["memory".to_string(), "ram".to_string()],
+            prose: String::new(),
+            formal: MEMORY_FORMAL.as_bytes().to_vec(),
+        }),
+        value: Some(bytes),
+    }
+}
+
+/// The memory in `quantities`, by its formal (nodo `quantities.read_resources`). `None` if
+/// no quantity of memory has a value: an absent value says nothing.
+pub fn memory_of(quantities: &[Quantity]) -> Option<u64> {
+    quantities
+        .iter()
+        .find(|q| {
+            q.descriptor.as_ref().map(|d| d.formal.as_slice()) == Some(MEMORY_FORMAL.as_bytes())
+        })
+        .and_then(|q| q.value)
+}
 
 /// What the node says after a change of the resources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,14 +76,9 @@ pub trait Resizer: Send + Sync + 'static {
 impl Resizer for Gateway {
     async fn resize(&self, mem_limit: u64) -> Result<Resized, Error> {
         let answer = self
-            .modify_resources(Sysresources {
-                mem_limit: Some(mem_limit),
-                ..Default::default()
-            })
+            .modify_resources(vec![memory_quantity(mem_limit)])
             .await?;
-        let mem_limit = answer
-            .sysreq
-            .and_then(|s| s.mem_limit)
+        let mem_limit = memory_of(&answer.resources)
             .ok_or_else(|| Error::Protocol("the node gave no memory limit".to_string()))?;
         Ok(Resized {
             mem_limit,

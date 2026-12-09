@@ -11,8 +11,10 @@
 //! not need is not here: there is no balancing between nodes, because the node of the
 //! service does that.
 
+pub mod chat;
 pub mod config;
 pub mod counter;
+pub mod descriptors;
 pub mod error;
 pub mod gateway;
 pub mod instance;
@@ -29,6 +31,7 @@ pub mod receipt;
 pub mod relay;
 pub mod reputation;
 pub mod resources;
+pub mod schema;
 pub mod signing;
 pub mod skips;
 pub mod statement;

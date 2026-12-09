@@ -10,15 +10,16 @@ use std::future::Future;
 use std::time::Duration;
 
 use bee_rpc::frame::{ParseOptions, Part};
+use celaut_proto::celaut::chat::{ChatAck, ChatMessage, ChatThread, ChatThreadRequest};
 use celaut_proto::celaut::configuration_file::NetworkResolution;
-use celaut_proto::celaut::metadata::hash_tag::Hash;
 use celaut_proto::celaut::service::Network;
 use celaut_proto::celaut::{
-    Amount, ChatAck, ChatMessage, Client, Configuration, EstimatedCost, Metrics,
-    ModifyDepositInput, ModifyDepositOutput, ModifyServiceSystemResourcesInput,
-    ModifyServiceSystemResourcesOutput, Peer, Refund, ServiceInstance, Sysresources, TokenMessage,
+    Ack, Amount, Client, Configuration, Hash, InstanceState, ModifyDepositInput,
+    ModifyServiceSystemResourcesInput, Peer, Quantity, Refund, ServiceInstance, Signed,
+    TokenMessage, TunnelRequest,
 };
 use prost::Message;
+use tonic::codegen::http::uri::PathAndQuery;
 use tonic::transport::{Channel, Endpoint};
 
 use crate::error::is_unreachable;
@@ -117,12 +118,13 @@ impl Gateway {
         }
     }
 
-    /// `GetServiceEstimatedCost` for a service that the node already has.
+    /// `GetServiceEstimatedCost` for a service that the node already has: the offer of the
+    /// node, an `EstimatedCost` in a `Signed` (nodo `protos/gateway_bee.py`).
     pub async fn estimated_cost(
         &self,
         service_hash: [u8; 32],
         configuration: Configuration,
-    ) -> Result<EstimatedCost, Error> {
+    ) -> Result<Signed, Error> {
         let answer = self
             .call(
                 "GetServiceEstimatedCost",
@@ -132,7 +134,7 @@ impl Gateway {
             )
             .await
             .map_err(|e| Self::failed("estimating the cost of a service", 1, e))?;
-        find(&answer, "EstimatedCost")
+        find(&answer, "Signed EstimatedCost")
     }
 
     /// `GetServiceEstimatedCost`, and the check of the offer in it: the `EstimatedCost`, and
@@ -152,18 +154,23 @@ impl Gateway {
         configuration: Configuration,
         now: i64,
     ) -> Result<crate::offer::CheckedOffer, Error> {
-        let cost = self.estimated_cost(service_hash, configuration).await?;
-        // An offer with no promise needs no identity: nobody signed it.
-        let peer_id = if cost.valid_until <= 0 {
-            String::new()
+        let offer = self.estimated_cost(service_hash, configuration).await?;
+        let cost = crate::offer::content(&offer).ok_or_else(|| {
+            Error::Protocol("the offer of the node is not an EstimatedCost".to_string())
+        })?;
+        // An offer with no promise needs no identity: the node keeps no price.
+        let (peer_id, verdict) = if cost.valid_until == 0 {
+            (String::new(), Err(crate::offer::OfferFault::NoPromise))
         } else {
-            match &self.peer_id {
+            let peer_id = match &self.peer_id {
                 Some(pinned) => pinned.clone(),
-                None => self.verified_peer_info().await?.public_key,
-            }
+                None => self.verified_peer_info().await?.0,
+            };
+            let verdict = crate::offer::check(&offer, &peer_id, now).map(|_| ());
+            (peer_id, verdict)
         };
-        let verdict = crate::offer::check(&cost, &peer_id, now);
         Ok(crate::offer::CheckedOffer {
+            offer,
             cost,
             peer_id,
             verdict,
@@ -172,32 +179,39 @@ impl Gateway {
 
     /// `GetPeerInfo`, and the check of its signature ([`crate::peer::verify`]): the `Peer`
     /// is signed with the identity key of the node, so a `Peer` that does not verify is an
-    /// error. If the gateway pins a `peer_id`, the key of the `Peer` must be that one.
-    pub async fn verified_peer_info(&self) -> Result<Peer, Error> {
-        let peer = self.peer_info().await?;
-        crate::peer::verify(&peer)
+    /// error. It gives the signer (the `peer_id`) and the `Peer`. If the gateway pins a
+    /// `peer_id`, the signer must be that one.
+    pub async fn verified_peer_info(&self) -> Result<(String, Peer), Error> {
+        let signed = self.signed_peer_info().await?;
+        let (signer, peer) = crate::peer::verify(&signed)
             .map_err(|e| Error::Protocol(format!("the peer info of the node: {e}")))?;
         match &self.peer_id {
-            Some(pinned) if *pinned != peer.public_key => Err(Error::Protocol(format!(
-                "the node advertises the key {}, and the pinned peer_id is {pinned}",
-                peer.public_key
+            Some(pinned) if *pinned != signer => Err(Error::Protocol(format!(
+                "the node advertises the key {signer}, and the pinned peer_id is {pinned}"
             ))),
-            _ => Ok(peer),
+            _ => Ok((signer, peer)),
         }
     }
 
-    /// `GetPeerInfo`: the identity (`public_key`), the addresses and the rates of the node.
-    /// It is free, and the node answers anyone. The `Peer` carries a signature that this
-    /// call does not check (use [`Gateway::verified_peer_info`] for that): the `public_key` is only what the node says about itself, so to
-    /// pin the identity give it to [`Gateway::with_peer_id`].
+    /// `GetPeerInfo`: the addresses and the rates of the node, once its signature verifies
+    /// ([`Gateway::verified_peer_info`]): a `Peer` with no signature, or with one that does
+    /// not verify, is refused, as nodo refuses it (`manager.open_peer`, no fallback). It is
+    /// free, and the node answers anyone.
     pub async fn peer_info(&self) -> Result<Peer, Error> {
+        Ok(self.verified_peer_info().await?.1)
+    }
+
+    /// `GetPeerInfo` as the node gives it: the `Peer` in a `Signed` by its identity key
+    /// (nodo `protos/gateway_bee.py`). The signer is only what the node says about itself,
+    /// so to pin the identity give it to [`Gateway::with_peer_id`].
+    pub async fn signed_peer_info(&self) -> Result<Signed, Error> {
         // The call takes a `Client` at index 1 and a service has none: an empty one.
         let part = Part::new(1, Client::default().encode_to_vec());
         let answer = self
             .call("GetPeerInfo", vec![part], &[1], CALL_TIMEOUT)
             .await
             .map_err(|e| Self::failed("reading the peer info of the node", 1, e))?;
-        find(&answer, "Peer")
+        find(&answer, "Signed Peer")
     }
 
     /// `GetBalanceStatement`: read the signed movements of the account of an instance that
@@ -248,30 +262,27 @@ impl Gateway {
             )
             .await
             .map_err(|e| Self::failed("reading a balance statement", 1, e))?;
-        let statement = find(&answer, "BalanceStatement")?;
-        crate::statement::verify(request, peer_id, statement, kept, now)
+        let statement: Signed = find(&answer, "Signed BalanceStatement")?;
+        crate::statement::verify(request, peer_id, &statement, kept, now)
     }
 
-    /// `GetMetrics` of an instance: its balance in MU. No part means a balance of 0.
-    pub async fn metrics(&self, token: &str) -> Result<Metrics, Error> {
+    /// `GetMetrics` of an instance: its state, with its balance in MU (nodo
+    /// `protos/gateway_bee.py`: `InstanceState`). No part means an empty state.
+    pub async fn metrics(&self, token: &str) -> Result<InstanceState, Error> {
         let answer = self
             .call("GetMetrics", token_parts(token), &[1], CALL_TIMEOUT)
             .await
             .map_err(|e| Self::failed("reading the metrics of an instance", 1, e))?;
         match answer.iter().find(|p| p.index == 1) {
-            Some(part) => decode(part, "Metrics"),
-            None => Ok(Metrics::default()),
+            Some(part) => decode(part, "InstanceState"),
+            None => Ok(InstanceState::default()),
         }
     }
 
     /// `ModifyDeposit`: move `difference_mu` MU between this service and the instance
     /// `token`. A positive value moves balance to the instance, a negative one takes it
-    /// back. The node says in `message` why it moved nothing.
-    pub async fn modify_deposit(
-        &self,
-        token: &str,
-        difference_mu: i128,
-    ) -> Result<ModifyDepositOutput, Error> {
+    /// back. The node says in `reason` why it moved nothing.
+    pub async fn modify_deposit(&self, token: &str, difference_mu: i128) -> Result<Ack, Error> {
         let input = ModifyDepositInput {
             difference: Some(Amount {
                 n: difference_mu.to_string(),
@@ -288,9 +299,9 @@ impl Gateway {
             .await
             .map_err(|e| Self::failed("moving the balance of an instance", 1, e))?;
         match answer.iter().find(|p| p.index == 1) {
-            Some(part) => decode(part, "ModifyDepositOutput"),
+            Some(part) => decode(part, "Ack"),
             // A false bool and an empty text have no bytes.
-            None => Ok(ModifyDepositOutput::default()),
+            None => Ok(Ack::default()),
         }
     }
 
@@ -333,34 +344,126 @@ impl Gateway {
         }
     }
 
-    /// `Chat`: send a text message to the operator of the node. `client_id` is the id of
-    /// this service as a client of the node that gets the message, which must have it bound
-    /// to a peer. The answer says if the node stored the message and, if not, why.
+    /// `celaut.chat.Chat/Send`: send a text message to the operator of the node, in the
+    /// conversation `conversation_id` of the client (0 opens one; `topic` is kept only
+    /// then). The answer is the `ChatAck` of the node, with the entry that it stored as
+    /// its receipt.
+    ///
+    /// The chat is an extension of a node (`contract/extensions/chat.proto`): a plain gRPC
+    /// service, with no bee-rpc (nodo `src/utils/bee_client.py` `chat`). A node that does
+    /// not serve it answers `UNIMPLEMENTED`.
     pub async fn chat(
         &self,
         client_id: &str,
         body: &str,
-        conversation_id: Option<&str>,
+        conversation_id: u64,
+        topic: Option<&str>,
     ) -> Result<ChatAck, Error> {
         let message = ChatMessage {
             client_id: client_id.to_string(),
+            conversation_id,
+            topic: topic.map(str::to_string),
             body: body.to_string(),
-            conversation_id: conversation_id.map(str::to_string),
-            service: None,
+            service: Vec::new(),
         };
-        let answer = self
-            .call(
-                "Chat",
-                vec![Part::new(1, message.encode_to_vec())],
-                &[1],
-                CALL_TIMEOUT,
+        let mut request = tonic::Request::new(message);
+        request.set_timeout(CALL_TIMEOUT);
+        let operation = "sending a chat message";
+        let mut client = self.typed_client(operation).await?;
+        client
+            .unary(
+                request,
+                PathAndQuery::from_static("/celaut.chat.Chat/Send"),
+                tonic_prost::ProstCodec::<ChatMessage, ChatAck>::default(),
             )
             .await
-            .map_err(|e| Self::failed("sending a chat message", 1, e))?;
-        match answer.iter().find(|p| p.index == 1) {
-            Some(part) => decode(part, "ChatAck"),
-            // A false bool and an empty text have no bytes.
-            None => Ok(ChatAck::default()),
+            .map(tonic::Response::into_inner)
+            .map_err(|status| Self::failed_status(operation, status))
+    }
+
+    /// `celaut.chat.Chat/GetThread`: the thread of the client `client_id` as the node gives
+    /// it, the entries with a sequence more than `after_sequence` (0 from the first), with
+    /// no check (nodo `bee_client.get_chat_thread`). It is free. Use [`Gateway::chat_thread`]
+    /// to read the entries.
+    pub async fn signed_chat_thread(
+        &self,
+        client_id: &str,
+        after_sequence: u64,
+    ) -> Result<ChatThread, Error> {
+        let message = ChatThreadRequest {
+            after_sequence,
+            client: Some(Client {
+                client_id: client_id.to_string(),
+                ..Default::default()
+            }),
+        };
+        let mut request = tonic::Request::new(message);
+        request.set_timeout(CALL_TIMEOUT);
+        let operation = "reading the chat thread";
+        let mut client = self.typed_client(operation).await?;
+        client
+            .unary(
+                request,
+                PathAndQuery::from_static("/celaut.chat.Chat/GetThread"),
+                tonic_prost::ProstCodec::<ChatThreadRequest, ChatThread>::default(),
+            )
+            .await
+            .map(tonic::Response::into_inner)
+            .map_err(|status| Self::failed_status(operation, status))
+    }
+
+    /// [`Gateway::signed_chat_thread`] with each entry checked as nodo checks it
+    /// ([`crate::chat::open_entry`], `chat_signature.open_entry`): signed as a
+    /// `celaut.chat.ChatEntry` by the node, for the `client_ref` of `client_id`. The node is
+    /// the `peer_id` that the gateway pins ([`Gateway::with_peer_id`]); with none, the key of
+    /// the signed `Peer` of the node ([`Gateway::verified_peer_info`]). An entry that does not
+    /// pass is kept with its fault.
+    pub async fn chat_thread(
+        &self,
+        client_id: &str,
+        after_sequence: u64,
+    ) -> Result<crate::chat::CheckedThread, Error> {
+        let thread = self.signed_chat_thread(client_id, after_sequence).await?;
+        let peer_id = self.node_peer_id().await?;
+        Ok(crate::chat::check_thread(thread, client_id, &peer_id))
+    }
+
+    /// The `peer_id` that the gateway pins, or else the signer of the `Peer` of the node
+    /// ([`Gateway::verified_peer_info`]): the node that must have signed what it gives.
+    pub async fn node_peer_id(&self) -> Result<String, Error> {
+        match &self.peer_id {
+            Some(pinned) => Ok(pinned.clone()),
+            None => Ok(self.verified_peer_info().await?.0),
+        }
+    }
+
+    /// A client of plain gRPC on the channel of the gateway, for the extension services of
+    /// a node (`contract/extensions/`), once the channel is ready.
+    pub(crate) async fn typed_client(
+        &self,
+        operation: &str,
+    ) -> Result<tonic::client::Grpc<Channel>, Error> {
+        let mut client = tonic::client::Grpc::new(self.channel.clone());
+        client.ready().await.map_err(|e| Error::Gateway {
+            operation: operation.to_string(),
+            attempts: 1,
+            unreachable: true,
+            message: e.to_string(),
+        })?;
+        Ok(client)
+    }
+
+    /// The error of a plain gRPC call that the node answered with `status`. A time limit or
+    /// an unavailable node is unreachable.
+    pub(crate) fn failed_status(operation: &str, status: tonic::Status) -> Error {
+        Error::Gateway {
+            operation: operation.to_string(),
+            attempts: 1,
+            unreachable: matches!(
+                status.code(),
+                tonic::Code::Unavailable | tonic::Code::DeadlineExceeded
+            ),
+            message: status.to_string(),
         }
     }
 
@@ -403,21 +506,18 @@ impl Gateway {
             .collect())
     }
 
-    /// `ModifyServiceSystemResources`: ask the node for the resources `max` for this
-    /// service. Only a local instance may call it, and the node takes a fee from the
-    /// balance of the instance. It gives the resources that the service has now, and its
-    /// balance in MU.
-    pub async fn modify_resources(
-        &self,
-        max: Sysresources,
-    ) -> Result<ModifyServiceSystemResourcesOutput, Error> {
+    /// `ModifyServiceSystemResources`: ask the node for the `resources` for this service.
+    /// Only a local instance may call it, and the node takes a fee from the balance of the
+    /// instance. It gives the state of the instance now: its resources and its balance in MU.
+    pub async fn modify_resources(&self, resources: Vec<Quantity>) -> Result<InstanceState, Error> {
         let input = ModifyServiceSystemResourcesInput {
-            min_sysreq: None,
-            max_sysreq: Some(max),
+            resources,
             // No token: the node changes the local instance that sends the request.
             service_token: String::new(),
             // No device change: the instance keeps its devices.
             devices: None,
+            // No change of hibernation.
+            hibernated: None,
         };
         let answer = self
             .call(
@@ -429,8 +529,8 @@ impl Gateway {
             .await
             .map_err(|e| Self::failed("changing the resources of the service", 1, e))?;
         match answer.iter().find(|p| p.index == 1) {
-            Some(part) => decode(part, "ModifyServiceSystemResourcesOutput"),
-            None => Ok(ModifyServiceSystemResourcesOutput::default()),
+            Some(part) => decode(part, "InstanceState"),
+            None => Ok(InstanceState::default()),
         }
     }
 
@@ -547,14 +647,14 @@ impl Node for Gateway {
 /// The bytes of one message of a tunnel: the node reads the bytes at index 0 in pieces.
 pub const TUNNEL_PIECE: usize = 64 * 1024;
 
-/// The parts of a `ServiceTunnel` request: the handshake (1), then `payload` at index 0 in
-/// pieces of [`TUNNEL_PIECE`]. The end of the request half-closes the connection to the
-/// service.
+/// The parts of a `ServiceTunnel` request: the handshake, a `TunnelRequest(token, port)`
+/// at 1 (nodo `src/tunneling/rpc_tunnel.py`), then `payload` at index 0 in pieces of
+/// [`TUNNEL_PIECE`]. The end of the request half-closes the connection to the service.
 pub fn tunnel_parts(token: &str, slot: u16, payload: &[u8]) -> Vec<Part> {
-    let handshake = TokenMessage {
+    let handshake = TunnelRequest {
         token: token.to_string(),
-        slot: Some(slot.to_string()),
-        receipts: false,
+        port: u32::from(slot),
+        ..Default::default()
     };
     let mut parts = vec![Part::new(1, handshake.encode_to_vec())];
     parts.extend(
@@ -585,8 +685,6 @@ pub fn start_parts(service_hash: [u8; 32], configuration: &Configuration) -> Vec
 fn token_parts(token: &str) -> Vec<Part> {
     let message = TokenMessage {
         token: token.to_string(),
-        slot: None,
-        receipts: false,
     };
     vec![Part::new(1, message.encode_to_vec())]
 }
@@ -641,10 +739,9 @@ mod tests {
 
     #[test]
     fn the_offer_of_a_configuration_goes_to_the_node_in_the_start() {
-        let offer = EstimatedCost {
-            valid_until: 99,
-            signature: "ab".into(),
-            ..Default::default()
+        let offer = Signed {
+            body: vec![1],
+            signature: vec![2],
         };
         let configuration = crate::offer::with_offer(Configuration::default(), offer.clone());
         let parts = start_parts([1; 32], &configuration);
@@ -677,9 +774,9 @@ mod tests {
             parts.iter().map(|p| p.index).collect::<Vec<_>>(),
             vec![1, 0, 0]
         );
-        let handshake = TokenMessage::decode(parts[0].data.as_slice()).unwrap();
+        let handshake = TunnelRequest::decode(parts[0].data.as_slice()).unwrap();
         assert_eq!(handshake.token, "tok");
-        assert_eq!(handshake.slot.as_deref(), Some("8080"));
+        assert_eq!(handshake.port, 8080);
         assert_eq!(parts[1].data.len(), TUNNEL_PIECE);
         assert_eq!(parts[2].data.len(), 10);
     }

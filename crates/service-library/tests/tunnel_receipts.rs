@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use bee_rpc::buffer::Buffer;
 use bee_rpc::frame::{serialize_part, ParseOptions, Parser, Part};
-use celaut_proto::celaut::{Amount, ExecutionReceipt, TokenMessage};
+use celaut_proto::celaut::{Amount, EventChain, Hash, TunnelCheckpoint, TunnelRequest};
 use prost::Message;
 use service_library::receipt::{self, Chain, DIRECTION_IN, DIRECTION_OUT};
 use service_library::tunnel::open;
@@ -76,25 +76,33 @@ impl Relay {
         } else {
             TOKEN
         };
-        let mut r = ExecutionReceipt {
-            kind: kind.into(),
-            execution_name: receipt::execution_name(token, PEER_ID).unwrap(),
-            ts: 1798329600,
-            plane: receipt::PLANE_TUNNEL.into(),
-            session: SESSION.into(),
-            slot: "8080".into(),
-            seq: self.seq,
-            in_events: ins.events,
-            in_bytes: ins.bytes,
-            in_head: ins.head,
-            out_events: outs.events,
-            out_bytes: outs.bytes,
-            out_head: outs.head,
-            mu_charged: Some(Amount { n: "10000".into() }),
-            coverage: receipt::COVERAGE_CLIENT_TUNNEL.into(),
-            ..Default::default()
+        // A Blake2b-256 digest in hex as a `Hash` (`execution_receipt.as_hash`).
+        let hash = |hex_digest: &str| {
+            Some(Hash {
+                r#type: hex::decode(receipt::blake2b_256_hex(b"")).unwrap(),
+                value: hex::decode(hex_digest).unwrap(),
+            })
         };
-        receipt::sign_with_seed(&mut r, &KEY).unwrap();
+        let chain = |c: &Chain| {
+            Some(EventChain {
+                events: c.events,
+                bytes: c.bytes,
+                head: hash(&c.head),
+            })
+        };
+        let r = TunnelCheckpoint {
+            ts: 1798329600,
+            execution_name: hash(&receipt::execution_name(token, PEER_ID).unwrap()),
+            session: hex::decode(SESSION).unwrap(),
+            port: 8080,
+            seq: self.seq,
+            close: kind == receipt::KIND_CLOSE,
+            into_instance: chain(&ins),
+            from_instance: chain(&outs),
+            mu_charged: Some(Amount { n: "10000".into() }),
+        };
+        let r = service_library::signing::seal(&KEY, "celaut.TunnelCheckpoint", r.encode_to_vec())
+            .unwrap();
         part(2, r.encode_to_vec())
     }
 }
@@ -126,8 +134,12 @@ async fn node(
     while let Ok(Some(buffer)) = request.message().await {
         for p in parser.push(buffer).unwrap() {
             if p.index == 1 {
-                *asked.lock().unwrap() =
-                    Some(TokenMessage::decode(p.data.as_slice()).unwrap().receipts);
+                // The setting `receipts` of the request (`policies.RECEIPTS`).
+                let request = TunnelRequest::decode(p.data.as_slice()).unwrap();
+                *asked.lock().unwrap() = Some(request.policies.iter().any(|policy| {
+                    policy.descriptor.as_ref().map(|d| d.formal.as_slice())
+                        == Some(service_library::descriptors::RECEIPTS.as_bytes())
+                }));
                 continue;
             }
             if kind == Node::Early {
@@ -277,8 +289,9 @@ async fn an_honest_node_gives_checkpoints_and_a_close_that_match() {
     let rs = receipts(&events);
     assert_eq!(rs.len(), 3);
     assert!(rs.iter().all(StreamReceipt::is_good), "{rs:?}");
-    assert_eq!(rs[2].receipt.kind, receipt::KIND_CLOSE);
-    assert_eq!((rs[2].receipt.in_events, rs[2].receipt.out_bytes), (2, 10));
+    let last = receipt::read(&rs[2].receipt).unwrap();
+    assert_eq!(last.kind, receipt::KIND_CLOSE);
+    assert_eq!((last.in_events, last.out_bytes), (2, 10));
     assert_eq!(
         events.last(),
         Some(&ReceiptEvent::Ended {

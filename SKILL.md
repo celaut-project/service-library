@@ -8,7 +8,8 @@ description: How a Celaut service, and an AI agent that runs as one, talks to it
 A service runs on a node. The node writes `/__config__` (a `ConfigurationFile`) and the
 service reads from it where its gateway is. Use the `service-library` crate for all of this
 (`NodeConfig::load`, `Gateway::new`, `DependencyManager`). The wire details come from
-`celaut.proto` in `crates/celaut-proto/protos/` (synced from nodo; see `SOURCE`).
+`celaut.proto` in `crates/celaut-proto/protos/` (synced from nodo `dev` c2a61f6f, `celaut.proto`
+sha256 `6e9f198d…`; see `SOURCE`).
 
 A service that is not written in Rust uses the `celaut` command instead (the release binary
 `celaut-linux-<arch>`, see the README): the same pool, with the instances kept in a file
@@ -64,9 +65,10 @@ back to you when the stop ends, and the signed ledger has it then. A refund of 0
 that nothing came back. A stop that fails on every attempt is an error that says the instance
 may still run: treat it as a leak, not as success.
 
-**The signed offer (`Configuration.offer`).** `GetServiceEstimatedCost` gives an `EstimatedCost`
-that the node signs: `valid_until` (unix seconds), `launch_scarcity` (its load for `cpu`, `mem`
-and `disk`, in parts per million) and `signature`. A node that keeps its offer prices the
+**The signed offer (`Configuration.offer`).** `GetServiceEstimatedCost` gives a `Signed`
+`EstimatedCost`: `valid_until` (unix seconds) and the promise `launch-load` (its load for
+`cpu`, `mem` and `disk`, in parts per million; `offer::launch_scarcity` reads ASCII digits
+only: strict ASCII is the rule of the contract, and nodo is being aligned). A node that keeps its offer prices the
 instance at that load until `valid_until`, even if its load moves. To use it, send it back in
 `Configuration.offer` of the start. The node keeps the price only if it signed the offer, the
 time is not past, and the figures are those that it computes for this service and these
@@ -75,32 +77,36 @@ asks for the offer and says, before you start, if the node would keep it (`offer
 signature of the node, `valid_until`, and a load for each resource; the last check needs the
 pricing of the node, so it is the node's). `CheckedOffer::configuration(base)` gives `base`
 with the offer when it is usable. A node with `OFFER_VALIDITY_SECONDS` 0 makes no promise
-(`valid_until` 0, no signature): `OfferFault::NoPromise`, and the start is as before. With the
+(`valid_until` 0): `OfferFault::NoPromise`, and the start is as before. With the
 command: `celaut cost DEP` prints `offer` (`promise`, `valid_until`, `usable`, `fault`,
 `launch_scarcity_ppm` and `hex`), `celaut acquire DEP --use-offer` starts with the offer that the
-node just gave, and `--offer HEX|@FILE` with an `EstimatedCost` that you kept (hex of its
+node just gave, and `--offer HEX|@FILE` with an offer that you kept (hex of its `Signed`
 protobuf). An offer that the node would ignore is an error (exit 1) and starts nothing; with
 `--use-offer`, a node that makes no promise starts normally (`offer.sent` is false). The
 identity that must have signed it is `--peer-id`, or else the key of its signed `Peer`. The
 offer is not part of the key of the pool: an instance started with an offer is reused as any
 other of the same configuration.
 
-**Checking a `Peer`.** `Gateway::verified_peer_info` is `GetPeerInfo` plus `peer::verify`: the
-node signs `<public_key>|<ts>|<content digest>` with the scheme Ed25519, and the digest covers
-the addresses, payment contracts, rates, limits, resources, devices and activity window. It
-refuses a `Peer` with no signature, another scheme, a key that is not 64 lowercase hex digits, or a
-signature that does not verify; a pinned `peer_id` must be the key. `Verifier::connect` refuses
-a `Peer` that carries a signature that fails (`VerifierError::BadPeer`). `reputation::verify`
-checks the off-chain `ReputationProof` of a node (signature over `celaut-reputation-proof:<publisher>|<digest>`,
-with the `pow_nonce` in the digest) and `reputation::pow_bits` its work; whether the faults in
-it are true is the judgement of a node (`FaultEvidence`: `evidence_digest` is the digest that
-the proof covers).
+**Checking a `Peer`.** `Gateway::verified_peer_info` is `GetPeerInfo` plus `peer::verify`, and
+gives `(peer_id, Peer)`. The node gives its `Peer` only in a `Signed`: the signer of the body is
+its identity (`peer_id`) and the signature covers the exact bytes of the body. There is no other
+form: a `Peer` with no signature, another scheme, a signer that is not one Ed25519 key, a
+`context` that is not the schema of `celaut.Peer`, or a signature that does not verify is
+refused; a pinned `peer_id` must be the signer. `Verifier::connect` refuses a `Peer` that fails
+(`VerifierError::BadPeer`). `reputation::verify` checks the off-chain `ReputationProof` of a node
+(a `Signed`) and `reputation::pow_bits` its work (leading zero bits of the Blake2b-256 of the
+signed bytes); whether the faults in it are true is the judgement of a node (`FaultEvidence`:
+`read_evidence` reads it from bytes and gives the digest that the proof covers).
 
-**All the digests follow nodo.** The text of each digest is in the order of the numbers of the
-fields of `celaut.proto`. `tests/node_vectors.rs` checks the statement, receipt, offer, `Peer`
-and `ReputationProof` digests and signatures against vectors that the Python of nodo made; see
-the README. If nodo changes a field or a text, regenerate the vectors and the test shows what
-moved.
+**Every signed message follows nodo.** A node signs a `Signed`: a `Body` with a `context` (the
+schema of the type of the content), the scheme, the signer and the content bytes. The library
+reads a content only if the signature verifies and the context is the schema of the type that
+it needs (`signing::open_content`, `schema::is_schema_of`): an offer, a receipt or a statement
+with another context is not read. A message whose hash covers its encoding is read with
+`signing::decode_exact`, which refuses unknown fields. `tests/node_vectors.rs` checks the
+statement, receipt, offer, `Peer`, `ReputationProof`, `FaultEvidence` and `TunnelRequest`
+against vectors that the Python of nodo made; see the README. If nodo changes a field, a schema
+or a formal, regenerate the vectors and the test shows what moved.
 
 **Telling "refused" from "unreachable".** `Error::is_unreachable` is true when the gateway did
 not answer. Do not count it as a fault of the node when you keep a reputation or accuse
@@ -112,7 +118,9 @@ anyone.
 variables you sent and the start amount, and stops an instance whose receipt fails. Give the
 `peer_id` of the node if you know it: without it the check proves only that some key signed.
 `require: true` also refuses an instance with no receipt (a node with no identity key gives
-none). `receipt::verify` and `receipt::problems` check any receipt. A client that holds a
+none). Every receipt is a `Signed`; its type (`StartReceipt`, `TunnelCheckpoint` or
+`ObserveCheckpoint`) is the one that its `context` names (`receipt::type_of`), so
+`receipt::read`, `verify`, `problems` and `check_sequence` take no type: they check any receipt. A client that holds a
 `client_id` on another node must send the `Client` (`gateway::client_part`) on the calls that
 need it, and keeps that id as a master secret.
 
@@ -154,7 +162,9 @@ instance may call it, the node takes a fee from the balance of the instance, and
 with the resources and the balance now. `network_resolution` gives the networks that the node
 maps for the service. Reach a dependency at the address of its instance (`Lease::uri`); when
 it has none that you can reach, `Gateway::tunnel` sends bytes to one of its ports through the
-node in one request and one answer (held in memory). For a stream, `tunnel::open` (or
+node in one request and one answer (held in memory). The tunnel opens with a `TunnelRequest`
+(the token, the `port`, and `policies`: the setting `receipts` asks for the checkpoints). For a
+stream, `tunnel::open` (or
 `Gateway::open_tunnel`) gives channels to and from the service and checks the signed
 checkpoints of the node against the bytes that you sent and got (`tunnel::ReceiptSink`); give
 the gateway the identity of the node with `Gateway::with_peer_id` so they must name it. The
@@ -165,20 +175,41 @@ started (the session, metrics such as CPU, memory and balance, notices, and with
 packets and the receipt checkpoints); the stream ends when the instance stops, and an
 observation that cannot start is one notice that says why. `Gateway::chat` sends a text
 message to the operator of a node, with the `client_id` of this service on that node (the node
-must have it bound to a peer).
+must have it bound to a peer), in the conversation `conversation_id` (a `u64`; 0 opens one, and
+only then is `topic` kept). `Gateway::chat_thread` reads the thread of the client
+(`GetThread`) and takes an entry only when it passes the check of nodo
+(`chat::open_entry`, `chat_signature.open_entry`): it verifies as a `celaut.chat.ChatEntry`,
+the node of the connection signed it (the pinned `peer_id`, or the key of its signed `Peer`),
+and its `client_ref` is the one of the client; any other entry is kept with its
+`EntryFault`. Observe and chat are extensions of the node
+(`celaut.observe.Observe`, `celaut.chat.Chat`): plain gRPC on the gateway address, not bee-rpc;
+a node that does not serve one answers `UNIMPLEMENTED`.
 
 **Networks.** `network_resolution` has only what the node resolved at the start. A network that
 was deferred (a `${VAR}` was not set), or a later look at the members of a domain, is
 `Gateway::resolve_network` (CLI: `celaut resolve --tag T --formal K=V ... [--protocol P]`;
-`config` also gives `networks[].members`). Build the request with `network::request`: the
-`formal` body is the `key=value` lines sorted by key, joined with `\n`, and the node compares it
-byte for byte with your declaration (fixed keys unchanged, `${VAR}` filled, keys may be added).
+`config` also gives `networks[].members`). Build the request with `network::request(tag, pairs,
+protocols)`, with ONE tag of your `service.json` and its `formal` pairs: the library builds the
+domain as nodo does (`*` all addresses, `pow:ergo`/`pow:bitcoin`, a lowercase host name with a
+`.`, any other tag a domain of celaut instances with `name=<tag>`). The kind is the formal of a
+file of `contract/descriptors/networks/`, never the tags or the prose; for `pow:<chain>` the
+library adds `pow.rules` and the first block of the main chain (give `pow.first_block` if your
+node packed with another one). The value is the `key=value` lines sorted by key, joined with
+`\n`, and the node compares it with your declaration (same kind, fixed keys unchanged, `${VAR}`
+filled, keys may be added).
 A value that is still `${...}` is refused before the call. **The call is a grant**: if the
 request fits, the node opens the returned addresses in your firewall. The answer keeps every
 slot with its `internal_port`, its `transport` and its `protocol_stack` as the member declares
 them (`network::slots`). Pick the slot by protocol, never by port number: nobody agrees on
-ports. A port that the member does not declare has no protocol, and it is not guessed. A
-refusal is exit code 1, a node that does not answer is 3.
+ports. A port that the member does not declare has no protocol, and it is not guessed.
+`protocols` (`--protocol`) are the tags of the protocols above the transport, bottom first: the
+tree of the request starts at `tcp` (the descriptor `protocols/address/tcp.descriptor` of nodo,
+with its formal) as the packer of nodo builds the tree of a slot and of a `service.json`
+network, and the node keeps the members with a slot that speaks that path. Only `tcp` is
+supported: a member reached on `udp` or on onion is not found with protocols (without them it
+is), and `tcp`, `udp` or `tor-onion-v3` in `protocols` is an error. A protocol is given by its
+tags only, as the list form of `protocol` / `protocol_stack` in `service.json`. A refusal is exit
+code 1, a node that does not answer is 3.
 
 **The notice before a stop.** A service packed with nodo's packer declares a notice by
 default (`notice_declaration` in `service.json`; `false` turns it off). Before the node stops or
@@ -376,9 +407,6 @@ instance may use this call.
   addresses; a `ReputationProof` is checked for its signature and its work, not for the
   attestation of its `ledger_proofs` or for the faults in it. The invitation (`invite.proto`, a
   QR code) is not read by the library.
-- The comments of `celaut.proto` say that `service_id`, `instance_ref` and `relayed` of a
-  statement are in the digest only when set; the code of nodo always has them, empty parts in
-  their place, and the library follows the code.
 - Publishing objectives, coverages, benchmarks and results. The MCP server of the registry does
   it (`create_objective` and the others); this library only reads. The extended objectives were
   checked against a fake Explorer and against the JS of the registry, but no objective of the

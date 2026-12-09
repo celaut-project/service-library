@@ -13,6 +13,30 @@ pub mod buffer {
 
 pub mod celaut {
     include!("gen/celaut.rs");
+
+    /// The optional chat protocol of a node (`protos/extensions/chat.proto`, package
+    /// `celaut.chat`): a text chat between a client and the operator of the node.
+    pub mod chat {
+        include!("gen/celaut.chat.rs");
+    }
+
+    /// The optional observation protocol of a node (`protos/extensions/observe.proto`,
+    /// package `celaut.observe`).
+    pub mod observe {
+        include!("gen/celaut.observe.rs");
+    }
 }
 
 pub use prost::Message;
+
+/// The bytes of `protos/celaut.proto`: the schema of a signed content is built from them.
+pub const CELAUT_PROTO: &[u8] = include_bytes!("../protos/celaut.proto");
+
+/// The bytes of `protos/buffer.proto`, which `celaut.proto` imports.
+pub const BUFFER_PROTO: &[u8] = include_bytes!("../protos/buffer.proto");
+
+/// The bytes of `protos/extensions/chat.proto`.
+pub const CHAT_PROTO: &[u8] = include_bytes!("../protos/extensions/chat.proto");
+
+/// The bytes of `protos/extensions/observe.proto`.
+pub const OBSERVE_PROTO: &[u8] = include_bytes!("../protos/extensions/observe.proto");

@@ -47,9 +47,10 @@ pub struct BytesKeyValue {
 /// entry means, the form of its value, the places where it is valid, and what an absent
 /// entry means. Nodes compare an entry by the exact bytes of its formal, and never by its
 /// tags or its prose. In one list, two entries do not have the same formal, and a sender
-/// sorts the list by formal (bytes, ascending). The order does not change the meaning. A
-/// reader refuses a list with a repeated formal. An entry with an empty formal is not
-/// valid. A value has exact numbers only: a ratio is two integers.
+/// sorts the list by formal (bytes, ascending). The order does not change the meaning,
+/// and a reader does not refuse a list for its order. A reader refuses a list with a
+/// repeated formal. An entry with an empty formal is not valid. A value has exact numbers
+/// only: a ratio is two integers.
 ///
 /// The place of a list decides what a reader does with a formal that it does not know, or
 /// with a value that it does not understand. Each list says which of the two it is:
@@ -118,9 +119,9 @@ pub struct ContractRate {
     /// The contract that a payer pays into.
     #[prost(message, optional, tag = "1")]
     pub contract: ::core::option::Option<Contract>,
-    /// The MU for one base unit of the asset: one nanoERG, one satoshi, or one smallest
-    /// unit of a token. It is not the MU for one whole ERG or BTC. The value is an
-    /// integer. The protocol of the contract can give the same rule.
+    /// The MU for the smallest unit of the asset that the ledger counts, and not for a
+    /// whole unit of it. The value is an integer. The protocol of the contract can give
+    /// the same rule.
     #[prost(message, optional, tag = "2")]
     pub mu_per_unit: ::core::option::Option<Amount>,
 }
@@ -148,12 +149,14 @@ pub struct Hash {
 pub struct Service {
     /// The schema of this message: a requirement. Its formal names the type and the
     /// source files of the contract that define Service and the messages that it
-    /// contains, with their comments, as documents, by their ids. Its tags give the
-    /// full name of the type, for example "celaut.Service". A reader reads this field
-    /// first. It reads the other fields only if it knows the formal, or if it reads the
-    /// formal and decides that the two schemas agree. Otherwise it does not run the
-    /// service and gives the formal in the error. The formal is not empty. A Service that
-    /// a Dependency holds has its own schema too.
+    /// contains, with their comments, as documents, by their ids. It also names the
+    /// stone, the document that teaches a reader with no other knowledge to read the
+    /// bytes. Its tags give the full name of the type, for example
+    /// "celaut.Service". A reader reads this field first. It reads the other fields only
+    /// if it knows the formal, or if it reads the formal and decides that the two
+    /// schemas agree. Otherwise it does not run the service and gives the formal in the
+    /// error. The formal is not empty. A Service that a Dependency holds has its own
+    /// schema too.
     #[prost(message, optional, tag = "1")]
     pub schema: ::core::option::Option<Descriptor>,
     /// A text that explains the service to a reader.
@@ -171,14 +174,20 @@ pub struct Service {
     /// a network share). A reader does not sort the list.
     #[prost(message, repeated, tag = "5")]
     pub network: ::prost::alloc::vec::Vec<service::Network>,
-    /// The load that the service can ask for later, while it runs. Each clause must fit
-    /// on the node or on a peer that it knows. If not, the node can refuse to start the
-    /// service. It is in the admission only. It has no cost.
+    /// The descendants that the service can start later, while it runs: instances that
+    /// are not this instance, unlike Container.resources. The list is an AND of clauses.
+    /// A clause is an OR of groups, and a group is an AND of workloads that run at the
+    /// same time. Each clause must fit on the node or on a peer that it knows. If not,
+    /// the node can refuse to start the service. It is in the admission only. It has no
+    /// cost. The order of the clauses has no meaning. A reader does not refuse a list for
+    /// its order.
     #[prost(message, repeated, tag = "6")]
     pub possible_environment_workload: ::prost::alloc::vec::Vec<service::Clause>,
-    /// The load that the service needs to start. It is in the admission, as
-    /// possible_environment_workload, and in the cost: EstimatedCost.cost includes the
-    /// builds of these children. Each child gets its balance in its own start.
+    /// The descendants that the service needs to start, with the form of
+    /// possible_environment_workload. It is in the admission, and in the cost:
+    /// EstimatedCost.cost includes the builds of these children. Each child gets its
+    /// balance in its own start. The order of the clauses has no meaning. A reader does
+    /// not refuse a list for its order.
     #[prost(message, repeated, tag = "7")]
     pub initial_environment_workload: ::prost::alloc::vec::Vec<service::Clause>,
     /// The bibliography of the service: descriptors that the formals of the service name
@@ -204,12 +213,18 @@ pub mod service {
     /// service charges its callers.
     #[derive(Clone, PartialEq, ::prost::Message)]
     pub struct Api {
-        /// The ports of the service.
+        /// The ports of the service. No two slots have the same port: a node that reads a
+        /// service with two slots with the same port refuses it. The order has no meaning
+        /// for a reader. A sender sorts the list by port, ascending. A reader does not
+        /// refuse a list for its order.
         #[prost(message, repeated, tag = "1")]
         pub slot: ::prost::alloc::vec::Vec<api::Slot>,
         /// The payment contracts that the service accepts as payment for its own API, and
         /// the value of each in MU. This list is for the callers of the service: a node
-        /// does not read it.
+        /// does not read it. No two entries have the same contract (the same ledger, the
+        /// same protocol and the same xattrs): a sender writes one entry for each contract,
+        /// and a reader uses the last entry of a contract. The order has no meaning. A
+        /// reader does not refuse a list for its order.
         #[prost(message, repeated, tag = "2")]
         pub payment_contracts: ::prost::alloc::vec::Vec<super::ContractRate>,
     }
@@ -221,9 +236,12 @@ pub mod service {
             /// The port inside the container.
             #[prost(uint32, tag = "1")]
             pub port: u32,
-            /// What the port speaks: a tree of layers, as in Uri.layers.
+            /// What the port speaks: a tree of layers, as in Uri.protocol. The roots are
+            /// the transports of the port, for example tcp and udp on the same port
+            /// number. A slot is one port, and Instance.Uri_Slot.internal_port names one
+            /// slot.
             #[prost(message, repeated, tag = "2")]
-            pub layers: ::prost::alloc::vec::Vec<super::super::Layer>,
+            pub protocol: ::prost::alloc::vec::Vec<super::super::Layer>,
             /// The settings of the slot: a list of Policy in a requirement. A node that
             /// does not know a setting, or does not understand its value, does not run
             /// the service. A slot that does not set a setting has the default that the
@@ -232,8 +250,10 @@ pub mod service {
             pub policies: ::prost::alloc::vec::Vec<super::super::Policy>,
             /// What the service charges a caller for the use of the slot. The formal of
             /// each rate says what is charged, for example each call, each byte or a
-            /// subscription. The scope is the name of a method. This list is for the
-            /// callers of the service: a node does not read it and does not charge it.
+            /// subscription. Rate.target says the layer of the tree of layers where a rate
+            /// applies, and Rate.scope says where in that layer, for example a method.
+            /// This list is for the callers of the service: a node does not read it and
+            /// does not charge it.
             #[prost(message, repeated, tag = "4")]
             pub rates: ::prost::alloc::vec::Vec<super::super::Rate>,
         }
@@ -256,7 +276,9 @@ pub mod service {
         pub struct Dependency {
             /// Known content hashes of the service, one for each hash type. They name
             /// the service of the workload. A dependency with no hash names no service:
-            /// the workload accepts any service that agrees with the service field.
+            /// the workload accepts any service that agrees with the service field. The
+            /// order has no meaning for a reader. A sender sorts the list by the type of
+            /// the hash (bytes, ascending). A reader does not refuse a list for its order.
             #[prost(message, repeated, tag = "1")]
             pub hash: ::prost::alloc::vec::Vec<super::super::Hash>,
             /// The full or a partial specification of the service. The resources of the
@@ -266,6 +288,10 @@ pub mod service {
             /// The service is complete only if its hash, with the algorithm of a type in
             /// the hash field, is equal to the value of that type. A reader that knows
             /// none of these types reads the service as partial.
+            ///
+            /// The field has explicit presence, so a reader tells a service that is not
+            /// there from a service with no fields: the second one is a partial service
+            /// with no requirement.
             #[prost(message, optional, tag = "2")]
             pub service: ::core::option::Option<super::super::Service>,
             /// Where a party can get the full service: a list of Policy in an
@@ -281,7 +307,8 @@ pub mod service {
     /// AND: all the workloads of the group run at the same time.
     #[derive(Clone, PartialEq, ::prost::Message)]
     pub struct Group {
-        /// The workloads of the group.
+        /// The workloads of the group. The order has no meaning. A reader does not refuse a
+        /// list for its order.
         #[prost(message, repeated, tag = "1")]
         pub workloads: ::prost::alloc::vec::Vec<Workload>,
     }
@@ -289,7 +316,8 @@ pub mod service {
     /// time.
     #[derive(Clone, PartialEq, ::prost::Message)]
     pub struct Clause {
-        /// The groups of the clause.
+        /// The groups of the clause. The order has no meaning. A reader does not refuse a
+        /// list for its order.
         #[prost(message, repeated, tag = "1")]
         pub any_of: ::prost::alloc::vec::Vec<Group>,
     }
@@ -302,8 +330,10 @@ pub mod service {
         /// the node.
         #[prost(message, optional, tag = "1")]
         pub architecture: ::core::option::Option<super::Descriptor>,
-        /// The filesystem of the container: a serialized Filesystem, or a buffer.Block
-        /// that points to it.
+        /// The filesystem of the container: the serialized Filesystem. On the wire, a
+        /// bytes field and an embedded message field are the same bytes. A reader that
+        /// must read the files parses these bytes as a Filesystem. A node that stores,
+        /// hashes or forwards the Service keeps the bytes with no change.
         #[prost(bytes = "vec", tag = "2")]
         pub filesystem: ::prost::alloc::vec::Vec<u8>,
         /// How the node starts the service.
@@ -312,17 +342,18 @@ pub mod service {
         /// The resources of one instance.
         #[prost(message, optional, tag = "4")]
         pub resources: ::core::option::Option<container::Resources>,
-        /// What the service uses of the node: a path, the protocols that it speaks to the
-        /// gateway of the node, bottom to top. The node finds it in the tree of its own
-        /// address (see Layer). The service declares only the RPCs of the gateway that it
-        /// uses, as a small formal. Here the node reads the formals: it accepts the
-        /// gateway layer of the path if it is a subset of its own gateway layer. It does
-        /// not declare the full layer of the node. An empty list declares that the service
-        /// uses no RPC of the node: it does not change its own resources and does not
-        /// start dependencies. A node that does not speak a protocol of the list does not
-        /// run the service.
+        /// What the service uses of the node: a tree of layers, as in
+        /// Service.Api.Slot.protocol, with the protocols that it speaks to the gateway of
+        /// the node. It is a requirement. It must be a subset of the tree of layers of the
+        /// address of the node (the rule of a subset is in Network.protocol). The service
+        /// declares only the RPCs of the gateway that it uses, as a small formal, and not
+        /// the full layer of the node. The node reads that formal: it accepts the gateway
+        /// layer of the tree if it is a subset of its own gateway layer. An empty list
+        /// declares that the service uses no RPC of the node: it does not change its own
+        /// resources and does not start dependencies. A node that does not speak a
+        /// protocol of the list does not run the service.
         #[prost(message, repeated, tag = "5")]
-        pub node_protocol_stack: ::prost::alloc::vec::Vec<super::Descriptor>,
+        pub node_protocol: ::prost::alloc::vec::Vec<super::Layer>,
         /// The environment variables that the service declares, each with its format. A
         /// caller gives the values in Configuration.environment_variables.
         #[prost(message, repeated, tag = "6")]
@@ -341,7 +372,11 @@ pub mod service {
         /// A tree of files and directories.
         #[derive(Clone, PartialEq, ::prost::Message)]
         pub struct Filesystem {
-            /// The entries of the directory.
+            /// The entries of the directory. No two entries have the same name: a node
+            /// that reads a service with two entries with the same name in one directory
+            /// refuses it. The order has no meaning for a reader. A sender sorts the list
+            /// by name (UTF-8 bytes, ascending). A reader does not refuse a list for its
+            /// order.
             #[prost(message, repeated, tag = "1")]
             pub branch: ::prost::alloc::vec::Vec<filesystem::ItemBranch>,
             /// Settings of the whole tree: a list of Policy in a requirement. Only on the
@@ -386,8 +421,7 @@ pub mod service {
                 }
                 #[derive(Clone, PartialEq, ::prost::Oneof)]
                 pub enum Item {
-                    /// The content of a file, or a buffer.Block that points to the
-                    /// content. Empty for a device file.
+                    /// The content of a file. Empty for a device file.
                     #[prost(bytes, tag = "2")]
                     File(::prost::alloc::vec::Vec<u8>),
                     /// A symbolic link.
@@ -444,7 +478,7 @@ pub mod service {
     }
     /// A logical domain where the instances of the service find their peers. It gives
     /// which peers the service wants (domain) and which protocols these peers must speak
-    /// (protocol_stack).
+    /// (protocol).
     #[derive(Clone, PartialEq, ::prost::Message)]
     pub struct Network {
         /// The domain: a requirement. Its formal defines a kind of domain: what a member
@@ -458,9 +492,18 @@ pub mod service {
         /// the service.
         #[prost(message, optional, tag = "1")]
         pub domain: ::core::option::Option<super::Policy>,
-        /// The protocols that the peers in the domain must speak.
+        /// The protocols that the peers in the domain must speak: the roots of a tree of
+        /// layers, as in Service.Api.Slot.protocol. The tree is a requirement, and it can
+        /// have more than one branch: for example a peer that must speak http and grpc.
+        ///
+        /// The tree must be a subset of the tree of layers of the port of the peer instance
+        /// (Service.Api.Slot.protocol). A tree A is a subset of a tree B if each layer of A
+        /// has a layer of B with the same formal (the exact bytes), at the same depth, under
+        /// the layer of B that matches the parent of that layer of A, from the roots. The
+        /// port can speak more than the tree: the layers of B that A does not name do not
+        /// matter.
         #[prost(message, repeated, tag = "2")]
-        pub protocol_stack: ::prost::alloc::vec::Vec<super::Descriptor>,
+        pub protocol: ::prost::alloc::vec::Vec<super::Layer>,
         /// Settings of the network: a list of Policy in a requirement. A node that does not
         /// know a setting does not run the service. A setting can change the value of the
         /// domain at the start of an instance, for example with the values of
@@ -479,8 +522,7 @@ pub mod service {
 /// includes the value by which its parent selects it.
 ///
 /// For example, the gRPC layer of a node has these children: the bee-rpc layer, with the
-/// layer celaut-gateway over it, and normal gRPC services of optional protocols (for
-/// example celaut-chat and celaut-observe, in contract/extensions/).
+/// layer celaut-gateway over it, and the gRPC services of optional protocols.
 ///
 /// By default, a party compares two layers by the exact bytes of their formal. A
 /// published layer never changes. A new version of a protocol, or a variant of it, is a
@@ -491,12 +533,11 @@ pub mod service {
 ///
 /// A party can also read two formals and decide that they are compatible, for example
 /// when one is a subset of the other. That is a decision of that party, not of the
-/// contract, and that party carries its risk. Two nodes compare their layers by the exact
-/// bytes, and a node uses the sibling layers for its versions.
+/// contract, and that party carries its risk.
 ///
 /// The children of a layer follow the rules of a list of formals: no two with the same
-/// formal, sorted by formal. A reader can refuse a tree that is deeper or larger than its
-/// own limit.
+/// formal, sorted by formal. A reader does not refuse a list for its order. A reader can
+/// refuse a tree that is deeper or larger than its own limit.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Layer {
     /// The protocol of this layer.
@@ -518,15 +559,15 @@ pub struct Uri {
     /// The port.
     #[prost(uint32, tag = "2")]
     pub port: u32,
-    /// The unix time, in seconds, after which the address can become incorrect. 0 means
-    /// no estimate.
-    #[prost(uint64, tag = "3")]
-    pub expiry_unix_timestamp: u64,
     /// What the address speaks: the roots of its tree of layers, one for each transport.
     /// In an address of an instance the list can be empty: Service.Api gives what the
     /// port speaks.
+    #[prost(message, repeated, tag = "3")]
+    pub protocol: ::prost::alloc::vec::Vec<Layer>,
+    /// Other facts of the address: a list of Policy in an announcement. For example: the
+    /// time after which the address can become incorrect.
     #[prost(message, repeated, tag = "4")]
-    pub layers: ::prost::alloc::vec::Vec<Layer>,
+    pub facts: ::prost::alloc::vec::Vec<Policy>,
 }
 /// A running instance of a service, as a caller can reach it.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -640,14 +681,14 @@ pub mod configuration_file {
 /// There are two classes of formal, and the class is part of the definition of the
 /// formal. A list that holds quantities says which class it takes:
 /// - A resource is consumed. A node reserves it for the instance, adds the resources of
-///    all its instances and keeps the sum within its capacity, enforces it (for example
-///    with cgroups), and charges for it (Peer.rates). Examples: memory, disk, CPU quota.
+///    all its instances and keeps the sum within its capacity, enforces it, and charges
+///    for it (Peer.rates). For example: memory, disk, CPU quota.
 /// - A benchmark is not consumed. It is a score that the node measures. A node compares
 ///    the score with the minimum of each service on its own, and never adds scores. A
-///    benchmark is not enforced, is not charged, and has no sense as a maximum. Examples:
-///    integer operations per second of one core, bandwidth of the memory. Each formal
-///    gives a statistic of the measures: a mean, or a percentile for a score that must be
-///    stable.
+///    benchmark is not enforced, is not charged, and has no sense as a maximum. For
+///    example: integer operations per second of one core, bandwidth of the memory. Each
+///    formal gives a statistic of the measures: a mean, or a percentile for a score that
+///    must be stable.
 /// A node refuses a formal in a list of the wrong class.
 ///
 /// Nodes compare a quantity by the exact bytes of its formal, and never by its tags or
@@ -655,8 +696,9 @@ pub mod configuration_file {
 /// offers enough if its value is greater than or equal to the value that is asked for.
 /// A thing that is better when it is less (a latency) is a rate (operations per second).
 /// In one list, two quantities do not have the same formal, and a sender sorts the list
-/// by formal (bytes, ascending). The order does not change the meaning. A quantity with
-/// an empty formal is not valid. A quantity without a value says nothing. It is not 0.
+/// by formal (bytes, ascending). The order does not change the meaning, and a reader does
+/// not refuse a list for its order. A quantity with an empty formal is not valid. A
+/// quantity without a value says nothing. It is not 0.
 ///
 /// What a node does with a formal that it does not know depends on the place:
 /// - In a requirement or a limit (Container.Resources, Device.resources, a
@@ -681,29 +723,45 @@ pub struct Quantity {
 /// (Service.Api.Slot.rates). The formal names the thing and gives the unit of the price.
 /// The rules of Quantity for the formal apply. A sender does not send a rate of 0. A list
 /// of rates is an announcement: a reader keeps a rate that it does not know, and does
-/// not use it. In one list, two rates do not have the same formal and scope. A sender
-/// sorts the list by formal, then by scope (bytes, ascending).
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+/// not use it. In one list, two rates do not have the same formal, target and scope. A
+/// sender sorts the list by formal, then by target (item by item, each item by the bytes
+/// of its formal, ascending; a shorter target before a longer one that starts with it),
+/// then by scope (bytes, ascending). A reader does not refuse a list for its order.
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Rate {
-    /// The thing that is priced and its unit. Its formal is what nodes compare.
+    /// The model of the charge and its unit: for example each call, or an hour of use with
+    /// no limit. Its formal is what nodes compare. A formal does not name a protocol: the
+    /// target and the scope say where the rate applies.
     #[prost(message, optional, tag = "1")]
     pub descriptor: ::core::option::Option<Descriptor>,
-    /// The price, in MU, in the unit of the formal.
-    #[prost(message, optional, tag = "2")]
-    pub value: ::core::option::Option<Amount>,
-    /// Where the rate applies, for a formal that has a scope. The formal defines the
-    /// bytes of the scope and what they name. Nodes compare a scope by its exact bytes.
-    /// An empty scope is the general rate. A rate with a scope replaces the general rate
-    /// for that scope.
+    /// The layer where the rate applies, in a rate of Service.Api.Slot.rates: the layers of
+    /// the tree of Service.Api.Slot.protocol, from a root to the layer, one Descriptor for
+    /// each layer (Layer.protocol). A target is one branch: it has no more than one layer
+    /// at each depth. Nodes compare each item by the exact bytes of its formal. An empty
+    /// target is the whole slot. A rate for a layer applies also to the layers above it
+    /// (the layers that it carries). If more than one rate with the same formal applies to
+    /// a call, the rate with the longest target is used, and then the rate with a scope
+    /// over the rate with an empty scope. A rate that is not for a slot (Peer.rates) has
+    /// an empty target.
+    #[prost(message, repeated, tag = "2")]
+    pub target: ::prost::alloc::vec::Vec<Descriptor>,
+    /// Where the rate applies in the layer of the target, for a formal that has a scope.
+    /// The formal of that layer defines the bytes of the scope and what they name (for
+    /// example the name of a method). Nodes compare a scope by its exact bytes. An empty
+    /// scope is the general rate of the layer. A rate with a scope replaces the general
+    /// rate for that scope.
     #[prost(bytes = "vec", tag = "3")]
     pub scope: ::prost::alloc::vec::Vec<u8>,
+    /// The price, in MU, in the unit of the formal.
+    #[prost(message, optional, tag = "4")]
+    pub value: ::core::option::Option<Amount>,
 }
 /// What a node limits: a supply that is not the capacity of the node. The formal names
 /// the limit and gives its unit. The rules of Quantity for the formal apply. A list of
 /// limits is an announcement. A limit that is absent is not a promise of no limit: the
 /// conditions and the promises of the offer (EstimatedCost) are the authority for one
 /// instance. In one list, two limits do not have the same formal and scope. A sender
-/// sorts the list as a list of Rate.
+/// sorts the list as a list of Rate. A reader does not refuse a list for its order.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Limit {
     /// The limit and its unit. Its formal is what nodes compare.
@@ -716,46 +774,211 @@ pub struct Limit {
     #[prost(bytes = "vec", tag = "3")]
     pub scope: ::prost::alloc::vec::Vec<u8>,
 }
-/// A token.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct TokenMessage {
-    /// The token. In StopService and GetMetrics: an instance token. In the response of
-    /// GenerateDepositToken: a new deposit token.
-    #[prost(string, tag = "1")]
-    pub token: ::prost::alloc::string::String,
-}
-/// The first message of a ServiceTunnel: the instance and the port to reach. The instance
-/// is the instance of token, or a descendant of it. The node finds a descendant through
-/// the child_bound movements of the chains below the instance of token, as
-/// GetBalanceStatement does with instance_ref. The caller needs no token of the
-/// descendant, and the node gives no token. The descendant can be on another node. Then
-/// the node relays the bytes to that node, one hop at a time, each hop with the token
-/// that the node holds there. The descendant pays the traffic on the node that runs it.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct TunnelRequest {
-    /// The token of an instance that the caller holds. For a tunnel to a descendant, it
-    /// can be the token of an instance that stopped, while the node keeps its row.
-    #[prost(string, tag = "1")]
-    pub token: ::prost::alloc::string::String,
-    /// The descendant, by its instance_ref (BalanceMovement.instance_ref). Absent for the
-    /// instance of token.
+/// A device of the node that the node gives to one instance at a time: the node gives
+/// the access and takes it back, and it charges for the device. The way from the device
+/// to the guest does not matter (for example a bus, or a network of the node that the
+/// node opens only to the instance). A thing that the instance reaches through a
+/// network, and whose access the node does not control, is not a Device: the service
+/// declares it as a Network. One Device is one device as the guest sees it: a physical
+/// device, or a part of one. A service that needs two devices has two Device entries.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Device {
+    /// The architecture of the device: what the software of the service programs
+    /// against, as for the architecture of the container. Its formal fixes the
+    /// granularity: for example a family of devices that the same software drives, or
+    /// one model of device. A model that the software does not need is not part of it:
+    /// it is a fact of the device (ArchitectureResources.facts), and a rate of a device
+    /// can use it as its scope (Rate.scope). What the service needs to drive the device
+    /// (for example the guest kernel) is not part of it either: it is a setting of the
+    /// start, in Container.Init.policies. A device of a node matches the entry when the
+    /// two architectures have the same formal. A service that must run on more than one
+    /// architecture is a set of services, one for each architecture. A Device with no
+    /// architecture is not valid.
+    #[prost(message, optional, tag = "1")]
+    pub architecture: ::core::option::Option<Descriptor>,
+    /// The resources that the service needs from the device, with the same meaning as in
+    /// Container.resources, but with formals of devices. A node refuses a formal that
+    /// its definition does not allow for a device.
     #[prost(message, optional, tag = "2")]
-    pub instance_ref: ::core::option::Option<Hash>,
-    /// The internal port, as a decimal number. It must be one of the
-    /// Instance.uri_slot.internal_port values of the instance of the tunnel.
-    #[prost(string, tag = "3")]
-    pub slot: ::prost::alloc::string::String,
-    /// True to also get the checkpoints of the stream, as Signed TunnelCheckpoint. For a
-    /// descendant, they name the execution by the instance_ref.
-    #[prost(bool, tag = "4")]
-    pub receipts: bool,
-    /// How many nodes the tunnel can still go into, with the receiver. A node that relays
-    /// to the next node sends one less. A node that must first find which of its peers
-    /// holds the descendant shares one less between them, in equal parts. A receiver that
-    /// gets 0 refuses. A receiver that gets 1 relays to no other node. If it is absent,
-    /// the receiver uses its own maximum. A value above that maximum becomes the maximum.
-    #[prost(uint32, optional, tag = "5")]
-    pub remaining_hops: ::core::option::Option<u32>,
+    pub resources: ::core::option::Option<service::container::Resources>,
+    /// Settings of the device: a list of Policy in a requirement. For example: when the
+    /// node attaches the device, the notice that the service needs before the node
+    /// detaches it, or the other entries of Container.devices that the device must be
+    /// linked to, by their positions. With no setting, the node attaches the device before
+    /// the instance starts, and the instance has it until it stops or hibernates. A node
+    /// that does not know a setting refuses to start the service.
+    #[prost(message, repeated, tag = "3")]
+    pub policies: ::prost::alloc::vec::Vec<Policy>,
+}
+/// The resources and the scores of one architecture, as a node announces or reports
+/// them. In Peer.resources and Peer.devices: the most that the node supports for that
+/// architecture, and the scores that it measured. In AttachedDevice: what the node gave
+/// to the instance. Each list follows the rules of a list of Quantity.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ArchitectureResources {
+    /// The architecture.
+    #[prost(message, optional, tag = "1")]
+    pub architecture: ::core::option::Option<Descriptor>,
+    /// The resources, as Quantity with formals of resources.
+    #[prost(message, repeated, tag = "2")]
+    pub resources: ::prost::alloc::vec::Vec<Quantity>,
+    /// The scores, as Quantity with formals of benchmarks. If the node did not measure a
+    /// score, the score is absent, never 0.
+    #[prost(message, repeated, tag = "3")]
+    pub benchmarks: ::prost::alloc::vec::Vec<Quantity>,
+    /// Other facts of the machine or of the device: a list of Policy in an
+    /// announcement. For example: the model, a stable id that a caller can select
+    /// (Configuration.policies), where the device is, or the devices that it is linked
+    /// to. A reader keeps a fact that it does not know.
+    #[prost(message, repeated, tag = "4")]
+    pub facts: ::prost::alloc::vec::Vec<Policy>,
+}
+/// A message that a party signed, as the exact bytes that it signed. One form is for
+/// every signed message of this contract: a Peer, an offer, a balance statement, an
+/// execution receipt, a reputation proof, the binding of a client to a peer.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Signed {
+    /// A serialized Body: the exact bytes that the signer signed. A reader verifies the
+    /// signature on these bytes as they came, and never on a second serialization of
+    /// them. A node that passes the message on sends these bytes with no change.
+    #[prost(bytes = "vec", tag = "1")]
+    pub body: ::prost::alloc::vec::Vec<u8>,
+    /// The signature of body, as the bytes that the scheme defines. A reader that cannot
+    /// verify the scheme, by itself or with a service that it trusts for that scheme,
+    /// reads the message as not signed. A message with an empty signature is not signed.
+    #[prost(bytes = "vec", tag = "2")]
+    pub signature: ::prost::alloc::vec::Vec<u8>,
+}
+/// Nested message and enum types in `Signed`.
+pub mod signed {
+    /// What the party signed.
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct Body {
+        /// The schema of the content. Its formal names the type of the content and the
+        /// source files of the contract that define it and the messages that it
+        /// contains, with their comments, as documents, by their ids. It also names the
+        /// stone. Its tags give the full name of the type, for example "celaut.Peer". A
+        /// reader refuses a context that is not the type that the place needs. It reads
+        /// the content only if it knows the formal, or if it reads the formal and decides
+        /// that the two schemas agree. The formal is not empty.
+        #[prost(message, optional, tag = "1")]
+        pub context: ::core::option::Option<super::Descriptor>,
+        /// The public key of the signer, as the bytes that the scheme defines. This
+        /// contract gives it no length and no encoding. Its lowercase hexadecimal is the
+        /// id of the signer: for a node, its peer_id.
+        #[prost(bytes = "vec", tag = "2")]
+        pub signer: ::prost::alloc::vec::Vec<u8>,
+        /// The signature scheme: the cryptography of signer and of signature. Nodes
+        /// compare it by the exact bytes of its formal. A scheme with more than one key
+        /// or algorithm is one scheme with one formal. A reader refuses a scheme with an
+        /// empty formal.
+        #[prost(message, optional, tag = "3")]
+        pub scheme: ::core::option::Option<super::Descriptor>,
+        /// The serialized message of the type that context gives.
+        #[prost(bytes = "vec", tag = "4")]
+        pub content: ::prost::alloc::vec::Vec<u8>,
+        /// The bibliography of the body: descriptors that the formals of context, of scheme
+        /// and of each Descriptor in content name by their ids, at any depth. It has the
+        /// rules of Service.bibliography: the writer selects the entries and their order,
+        /// the signature covers the list, and a reader uses it as a source of descriptors
+        /// and does not refuse the message because of it.
+        #[prost(message, repeated, tag = "5")]
+        pub bibliography: ::prost::alloc::vec::Vec<super::Descriptor>,
+    }
+}
+/// A client of the node: the identity of a caller. The node gives balance and limits
+/// calls for each client. To bind a client to a peer, the caller also sends a Signed
+/// Client that has only the client_id, signed by the identity key of that peer.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Client {
+    /// The identifier of the client: 32 lowercase hexadecimal characters.
+    #[prost(string, tag = "1")]
+    pub client_id: ::prost::alloc::string::String,
+    /// The challenge of a PoWRequired, without a change. Only in the GenerateClient
+    /// request that answers a PoWRequired.
+    #[prost(string, optional, tag = "2")]
+    pub challenge: ::core::option::Option<::prost::alloc::string::String>,
+    /// The solution of the proof of work. Only with challenge.
+    #[prost(string, optional, tag = "3")]
+    pub pow_solution: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// The answer of GenerateClient when the node needs a proof of work before it gives a
+/// new client.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PoWRequired {
+    /// The proof of work. Its formal is the rule of the work, as a text that a program
+    /// can read.
+    #[prost(message, optional, tag = "1")]
+    pub descriptor: ::core::option::Option<Descriptor>,
+    /// The challenge. Send it back without a change, with the solution.
+    #[prost(string, tag = "2")]
+    pub challenge: ::prost::alloc::string::String,
+    /// The difficulty of the work, as a number in the unit that the formal defines. It is
+    /// a copy for the caller: the node uses the difficulty in the challenge.
+    #[prost(uint32, tag = "3")]
+    pub difficulty: u32,
+}
+/// What a node announces about itself: its addresses, its prices and its resources. The
+/// node signs it (Signed): the signer is the identity of the node. A reader refuses a
+/// Peer that is not in a Signed with a signature that verifies. Each list of a Peer is an
+/// announcement: a reader keeps an entry that it does not know, and does not use it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Peer {
+    /// The unix time of the announcement, in seconds. A reader accepts a Peer only if its
+    /// ts is more than the ts of the last Peer that it accepted from the same signer.
+    #[prost(uint64, tag = "1")]
+    pub ts: u64,
+    /// Where the node is.
+    /// All the addresses of the node.
+    #[prost(message, repeated, tag = "2")]
+    pub uri: ::prost::alloc::vec::Vec<Uri>,
+    /// What the node charges, and what it limits.
+    /// The payment contracts that the node accepts, and the value of each in MU. They are
+    /// the same for all the addresses. No two entries have the same contract (the same
+    /// ledger, the same protocol and the same xattrs): a sender writes one entry for each
+    /// contract, and a reader uses the last entry of a contract. The order has no meaning.
+    #[prost(message, repeated, tag = "3")]
+    pub payment_contracts: ::prost::alloc::vec::Vec<ContractRate>,
+    /// The rates of the node: what it charges for each resource and for each action.
+    /// Each rate is a base price. A condition or a promise of the node can say how the
+    /// price changes.
+    #[prost(message, repeated, tag = "4")]
+    pub rates: ::prost::alloc::vec::Vec<Rate>,
+    /// The limits of the node. They are for one client (the caller that pays for the
+    /// instance), or as their formal says.
+    #[prost(message, repeated, tag = "5")]
+    pub limits: ::prost::alloc::vec::Vec<Limit>,
+    /// What the node can run.
+    /// The maximum resources that the node supports, one entry for each architecture
+    /// that it runs. If the list is not empty, the node does not run an architecture
+    /// that is not in it. If the list is empty, the node gives no data about its
+    /// resources. Each value is a limit of capacity, not the free capacity now. The node
+    /// can refuse a request that fits, because of load. The node always refuses a
+    /// request that does not fit. Before a caller asks for a cost or for availability,
+    /// it can skip a node whose entry does not fit the request.
+    #[prost(message, repeated, tag = "6")]
+    pub resources: ::prost::alloc::vec::Vec<ArchitectureResources>,
+    /// The devices that the node can give to an instance (see Device). One entry is one
+    /// device as the guest sees it, as the node is configured now: a physical device or
+    /// a part of one. The node repeats an entry for each device that it has, so this
+    /// list can have two entries with the same architecture. The order of the list has
+    /// no meaning. The values are a limit of capacity, not the free capacity now.
+    /// GetResourceAvailability gives the real answer. This list is not Peer.resources:
+    /// a reader does not read a device architecture as a main architecture.
+    #[prost(message, repeated, tag = "7")]
+    pub devices: ::prost::alloc::vec::Vec<ArchitectureResources>,
+    /// How the node behaves. The two lists have the meaning of the lists of
+    /// EstimatedCost, but here they are announcements: they say what the node does now.
+    /// The lists of the offer are the authority for one instance.
+    /// The conditions of the node: a list of Policy in an announcement. For example: the
+    /// hours in which it takes new work, or how its price changes when a resource is
+    /// scarce.
+    #[prost(message, repeated, tag = "8")]
+    pub conditions: ::prost::alloc::vec::Vec<Policy>,
+    /// The promises of the node: a list of Policy in an announcement. For example: the
+    /// maximum scarcity multiplier, or a notice period before a stop.
+    #[prost(message, repeated, tag = "9")]
+    pub promises: ::prost::alloc::vec::Vec<Policy>,
 }
 /// The offer of a node to run a service: the cost, and the terms that the node keeps.
 /// The node that answers sets it and signs it (Signed).
@@ -815,66 +1038,282 @@ pub struct EstimatedCost {
     #[prost(message, repeated, tag = "7")]
     pub promises: ::prost::alloc::vec::Vec<Policy>,
 }
-/// A device of the node that the node gives to one instance at a time: the node gives
-/// the access and takes it back, and it charges for the device. The way from the device
-/// to the guest does not matter: PCI, USB, a bus of a board, or a network of the node
-/// (for example a camera on a private segment that the node opens only to the
-/// instance). A thing that the instance reaches through a network, and whose access the
-/// node does not control (for example a camera on the internet), is not a Device: the
-/// service declares it as a Network. One Device is one device as the guest sees it: a
-/// physical device, or a part of one (for example a virtual function or a partition of
-/// a GPU). A service that needs two devices has two Device entries.
+/// The reference of a StartService request, chosen by the caller. With it, the
+/// request is idempotent: a caller that lost the answer asks again with the same
+/// reference and learns what the node did.
+///
+/// The node keys the reference by the caller: its client_id, or the local instance that
+/// asks. The same reference from another caller is another start. A second request with
+/// the same reference and caller does not start anything and charges nothing:
+///    * after the first start succeeded, the node returns the same ServiceInstance;
+///    * while the first start runs, the node refuses with ABORTED, and the caller asks
+///      again later;
+///    * after the first start failed, the node refuses with FAILED_PRECONDITION and the
+///      error of that start.
+/// A request that the node answers from its reference needs no service: a Client and a
+/// StartReference are enough. The StartReference must come before the hashes of the
+/// service: the node can begin the start at the first one, and a reference that comes
+/// after that is ignored.
+///
+/// A start with a reference whose call ends before the answer keeps its instance: the
+/// caller can ask for it again. With no reference, the node stops that instance.
+///
+/// The node keeps a reference while its instance lives, and after the start ended as long
+/// as it keeps the movement that pays the start (see BalanceStatement.retention_days).
+/// The movement that pays the start carries the reference in its kind. A caller can then
+/// tell which request caused each start that it paid for.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StartReference {
+    /// From 1 to 64 bytes. The node refuses a longer reference.
+    #[prost(bytes = "vec", tag = "1")]
+    pub r#ref: ::prost::alloc::vec::Vec<u8>,
+}
+/// The guard of a StartService request that a node can forward to its peers. It stops a
+/// request that comes back to a node, and it limits the depth of the tree. The node
+/// ignores the guard of a request from one of its local instances. That request starts
+/// a new tree.
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Device {
-    /// The architecture of the device: what the software of the service programs
-    /// against, as for the architecture of the container. Its formal fixes the
-    /// granularity: for example a family of GPUs with one compute capability, a USB
-    /// video class camera, or one model of robot arm. A model that the software does not
-    /// need is not part of it: it is a fact of the device (ArchitectureResources.facts),
-    /// and a rate of a device can use it as its scope (Rate.scope). What the service
-    /// needs to drive the device (for example the guest kernel) is not part of it
-    /// either: it is a setting of the start, in Container.Init.policies. A device of a
-    /// node matches the entry when the two architectures have the same formal. A
-    /// service that must run on more than one architecture is a set of services, one
-    /// for each architecture. A Device with no architecture is not valid.
-    #[prost(message, optional, tag = "1")]
-    pub architecture: ::core::option::Option<Descriptor>,
-    /// The resources that the service needs from the device, with the same meaning as in
-    /// Container.resources, but with formals of devices. A node refuses a formal that
-    /// its definition does not allow for a device.
-    #[prost(message, optional, tag = "2")]
-    pub resources: ::core::option::Option<service::container::Resources>,
-    /// Settings of the device: a list of Policy in a requirement. For example: when the
-    /// node attaches the device, the notice that the service needs before the node
-    /// detaches it, or the other entries of Container.devices that the device must be
-    /// linked to, by their positions. With no setting, the node attaches the device before
-    /// the instance starts, and the instance has it until it stops or hibernates. A node
-    /// that does not know a setting refuses to start the service.
-    #[prost(message, repeated, tag = "3")]
+pub struct RecursionGuard {
+    /// The name of the whole tree of requests. A node forwards it without a change.
+    /// While a node answers a request with this token, it refuses each other request
+    /// with the same token. If the token is empty, the node starts a new tree with a new
+    /// token. The node refuses a token that is longer than 128 characters, or that has
+    /// characters other than A-Z, a-z, 0-9, ".", "_", ":" and "-".
+    #[prost(string, tag = "1")]
+    pub token: ::prost::alloc::string::String,
+    /// Settings of the guard: a list of Policy in a requirement. A node that does not
+    /// know a setting, or does not understand its value, refuses the request. For
+    /// example: how many nodes the tree can still go into.
+    #[prost(message, repeated, tag = "2")]
     pub policies: ::prost::alloc::vec::Vec<Policy>,
 }
-/// The resources and the scores of one architecture, as a node announces or reports
-/// them. In Peer.resources and Peer.devices: the most that the node supports for that
-/// architecture, and the scores that it measured. In AttachedDevice: what the node gave
-/// to the instance. Each list follows the rules of a list of Quantity.
+/// The answer of StartService.
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct ArchitectureResources {
-    /// The architecture.
-    #[prost(message, optional, tag = "1")]
-    pub architecture: ::core::option::Option<Descriptor>,
-    /// The resources, as Quantity with formals of resources.
-    #[prost(message, repeated, tag = "2")]
-    pub resources: ::prost::alloc::vec::Vec<Quantity>,
-    /// The scores, as Quantity with formals of benchmarks. If the node did not measure a
-    /// score, the score is absent, never 0.
-    #[prost(message, repeated, tag = "3")]
-    pub benchmarks: ::prost::alloc::vec::Vec<Quantity>,
-    /// Other facts of the machine or of the device: a list of Policy in an
-    /// announcement. For example: the model, a stable id that a caller can select
-    /// (Configuration.policies), where the device is, or the devices that it is linked
-    /// to. A reader keeps a fact that it does not know.
-    #[prost(message, repeated, tag = "4")]
+pub struct ServiceInstance {
+    /// The instance token. It is the credential for StopService, ModifyDeposit,
+    /// GetMetrics, ServiceTunnel and the optional protocol celaut-observe.
+    #[prost(string, tag = "1")]
+    pub token: ::prost::alloc::string::String,
+    /// The addresses of the instance.
+    #[prost(message, optional, tag = "2")]
+    pub instance: ::core::option::Option<Instance>,
+    /// 16 random bytes that the node selects for each start: the salt of
+    /// StartReceipt.envs_digest. No signature covers it. A verifier refuses a salt of
+    /// another length.
+    #[prost(bytes = "vec", tag = "3")]
+    pub envs_salt: ::prost::alloc::vec::Vec<u8>,
+    /// The start receipt of the instance: a Signed StartReceipt of the node that
+    /// answers. When the node gave the start to a peer, it signs the receipt as the
+    /// executor, with the token that the caller got.
+    #[prost(message, optional, tag = "4")]
+    pub receipt: ::core::option::Option<Signed>,
+}
+/// What a node attests about a new process of an instance. The node signs one (Signed)
+/// for each process: the answer of StartService gives the first one. Each wake of the
+/// instance has one more, with the same envs_salt as the first one.
+/// BalanceStatement.receipts gives all of them. A receipt is evidence against the node,
+/// never for the node. The celaut-gateway layer gives how to calculate each hash.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StartReceipt {
+    /// When the node signed, in unix seconds, on the clock of the node.
+    #[prost(uint64, tag = "1")]
+    pub ts: u64,
+    /// The execution_name of the process (see Names).
+    #[prost(message, optional, tag = "2")]
+    pub execution_name: ::core::option::Option<Hash>,
+    /// The service of the instance, as the content hash with which the registry of the
+    /// node keeps it.
+    #[prost(message, optional, tag = "3")]
+    pub service_id: ::core::option::Option<Hash>,
+    /// The hash, with the algorithm of its type, of the salt of the start
+    /// (ServiceInstance.envs_salt) followed by the UTF-8 of the canonical text of the
+    /// environment variables that the service got. The celaut-gateway layer gives the
+    /// canonical text.
+    #[prost(message, optional, tag = "4")]
+    pub envs_digest: ::core::option::Option<Hash>,
+    /// The Configuration.initial_mu of the start, in MU: what the node charged the caller,
+    /// the build included. It is the amount of the movement that gives the MU to the
+    /// instance, in its balance statement. 0 for a wake.
+    #[prost(message, optional, tag = "5")]
+    pub initial_mu: ::core::option::Option<Amount>,
+    /// What the node reserved for the process: the resolved figures, with the floors of
+    /// the node applied, and not what the manifest declared. They are what the maintenance
+    /// charge prices. A list of Quantity, with only formals of resources. Empty in a start
+    /// that the node gave to a peer: the executor reserved them and this node does not
+    /// attest them.
+    #[prost(message, repeated, tag = "6")]
+    pub reserved: ::prost::alloc::vec::Vec<Quantity>,
+    /// Other facts of the start that the node attests: a list of Policy in an
+    /// announcement. For example: the guest kernel that the instance boots, and the model
+    /// of each device that the node attached. A reader keeps a fact that it does not know.
+    #[prost(message, repeated, tag = "7")]
     pub facts: ::prost::alloc::vec::Vec<Policy>,
+}
+/// A token.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TokenMessage {
+    /// The token. In StopService and GetMetrics: an instance token. In the response of
+    /// GenerateDepositToken: a new deposit token.
+    #[prost(string, tag = "1")]
+    pub token: ::prost::alloc::string::String,
+}
+/// The answer of StopService.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Refund {
+    /// The balance that the instance did not use, in MU. The node gives it back to the
+    /// caller that started the instance.
+    #[prost(message, optional, tag = "1")]
+    pub amount: ::core::option::Option<Amount>,
+}
+/// The answer of a request that a node accepts or refuses: IntroducePeer,
+/// AssociateClient, ModifyDeposit and PushReputationProof.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Ack {
+    /// True if the node did what the request asked.
+    #[prost(bool, tag = "1")]
+    pub accepted: bool,
+    /// Why the node refused. Empty if accepted is true. For a person: do not parse it.
+    #[prost(string, tag = "2")]
+    pub reason: ::prost::alloc::string::String,
+}
+/// The request of ModifyDeposit.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ModifyDepositInput {
+    /// The change of the balance of the instance, in MU. A positive value moves balance
+    /// from the parent of the instance to the instance. The parent is the client or the
+    /// instance that started it. A negative value moves balance from the instance back
+    /// to the parent.
+    #[prost(message, optional, tag = "1")]
+    pub difference: ::core::option::Option<Amount>,
+    /// The instance token.
+    #[prost(string, tag = "2")]
+    pub service_token: ::prost::alloc::string::String,
+}
+/// The request of ModifyServiceSystemResources. A node that cannot change a resource of a
+/// running instance refuses the request, and its reason names the formal of that
+/// resource.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ModifyServiceSystemResourcesInput {
+    /// The resources that the instance asks for, as a list of Quantity with only
+    /// formals of resources. A resource that is not in the list keeps the value of the
+    /// instance. Each value must not be more than the at_most of the service. A request
+    /// has no benchmarks. A value never hibernates or wakes the instance: only the field
+    /// hibernated does. For a hibernated instance, the resources are the ones that it
+    /// gets when it wakes.
+    #[prost(message, repeated, tag = "1")]
+    pub resources: ::prost::alloc::vec::Vec<Quantity>,
+    /// The instance token. Optional. If it is set, the node changes that instance, whoever
+    /// sends the request, and the instance that the token names pays for the call. If the
+    /// parent of the instance is a client, the request must also have that Client. If it
+    /// is not set, the node changes the local instance that sends the request, which it
+    /// finds by the address of the caller.
+    #[prost(string, tag = "2")]
+    pub service_token: ::prost::alloc::string::String,
+    /// A change of the devices of the instance. If it is not set, the devices do not
+    /// change. A node that cannot do a part of the change refuses the request, and
+    /// never ignores a part. The change is only for an instance that runs: the node
+    /// refuses it for a hibernated instance, also in a request that wakes it. The new
+    /// process asks after the wake.
+    #[prost(message, optional, tag = "3")]
+    pub devices: ::core::option::Option<DeviceChange>,
+    /// The state that the instance asks for. True: the node hibernates the instance.
+    /// False: the node wakes it. Absent: the state does not change. A request can set
+    /// the resources and the state together: the node applies the resources first. A
+    /// request that asks for the state that the instance has already is not an error.
+    /// A node that cannot hibernate the instance refuses, and gives the reason. See "The
+    /// life of an instance".
+    #[prost(bool, optional, tag = "4")]
+    pub hibernated: ::core::option::Option<bool>,
+}
+/// A change of the devices of an instance. The node never changes a device that the
+/// change does not name.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct DeviceChange {
+    /// The devices to attach. One entry is one new device.
+    #[prost(message, repeated, tag = "1")]
+    pub attach: ::prost::alloc::vec::Vec<device_change::Attach>,
+    /// The ids (AttachedDevice.id) of the devices to detach. Only a device of an entry
+    /// with a setting to attach on request. The service must have released each device
+    /// in the guest before it asks. An unknown id is an error.
+    #[prost(string, repeated, tag = "2")]
+    pub detach: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The devices to resize. Any device that the instance has, also one that the node
+    /// attached at the start. A node that cannot change a resource of a device refuses,
+    /// and its reason names the formal of that resource.
+    #[prost(message, repeated, tag = "3")]
+    pub resize: ::prost::alloc::vec::Vec<device_change::Resize>,
+}
+/// Nested message and enum types in `DeviceChange`.
+pub mod device_change {
+    /// A device to attach.
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct Attach {
+        /// The position of the entry in Container.devices. The instance must not have
+        /// a device for that entry now: the entry has a setting to attach the device on
+        /// request, or its device failed.
+        #[prost(uint32, tag = "1")]
+        pub entry: u32,
+        /// The resources that the instance asks for, as a list of Quantity with only
+        /// formals of resources of the device. A resource that is not in the list has
+        /// its value in at_init of the entry. Each value must not be more than at_most
+        /// of the entry.
+        #[prost(message, repeated, tag = "2")]
+        pub resources: ::prost::alloc::vec::Vec<super::Quantity>,
+    }
+    /// A new value for the resources of a device that the instance has now.
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct Resize {
+        /// The id of the device (AttachedDevice.id). An unknown id is an error.
+        #[prost(string, tag = "1")]
+        pub id: ::prost::alloc::string::String,
+        /// The resources that the instance asks for, as in Attach.resources. A resource
+        /// that is not in the list keeps the value of the device.
+        #[prost(message, repeated, tag = "2")]
+        pub resources: ::prost::alloc::vec::Vec<super::Quantity>,
+    }
+}
+/// A device that is attached to an instance now.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AttachedDevice {
+    /// The identifier of the device for this instance. The node makes it when it
+    /// attaches the device. It stays the same until the node detaches the device. An id
+    /// is not valid for another instance.
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    /// The architecture, the resources and the facts of the device that the node gave.
+    #[prost(message, optional, tag = "2")]
+    pub device: ::core::option::Option<ArchitectureResources>,
+    /// The address of the device in the guest, in the form that the architecture of the
+    /// device defines. The service finds the device with it.
+    #[prost(string, tag = "3")]
+    pub guest_address: ::prost::alloc::string::String,
+    /// The position of the entry of Container.devices that this device fills.
+    #[prost(uint32, tag = "4")]
+    pub entry: u32,
+}
+/// The state of an instance now: the answer of GetMetrics and of
+/// ModifyServiceSystemResources.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct InstanceState {
+    /// The resources of the instance now, as a list of Quantity with only formals of
+    /// resources.
+    #[prost(message, repeated, tag = "1")]
+    pub resources: ::prost::alloc::vec::Vec<Quantity>,
+    /// The balance of the instance, in MU.
+    #[prost(message, optional, tag = "2")]
+    pub balance: ::core::option::Option<Amount>,
+    /// The devices that the instance has now, also the ones that the node attached at
+    /// the start. Empty if the instance has none.
+    #[prost(message, repeated, tag = "3")]
+    pub devices: ::prost::alloc::vec::Vec<AttachedDevice>,
+    /// True if the instance is hibernated now: it has no process (see "The life of an
+    /// instance").
+    #[prost(bool, tag = "4")]
+    pub hibernated: bool,
+    /// The addresses of the instance now. They can change when the node places the
+    /// instance again.
+    #[prost(message, optional, tag = "5")]
+    pub instance: ::core::option::Option<Instance>,
 }
 /// The answer of GetResourceAvailability.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -911,14 +1350,6 @@ pub struct ShareLocation {
     #[prost(bool, tag = "1")]
     pub held: bool,
 }
-/// The answer of StopService.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct Refund {
-    /// The balance that the instance did not use, in MU. The node gives it back to the
-    /// caller that started the instance.
-    #[prost(message, optional, tag = "1")]
-    pub amount: ::core::option::Option<Amount>,
-}
 /// A payment on a ledger, which the payer tells to the node with Payable.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Payment {
@@ -936,7 +1367,7 @@ pub struct Payment {
 /// The request of GetBalanceStatement. The caller asks for a range of movements by their
 /// seq, and nothing about the range changes what the node has already signed: a movement
 /// that a statement showed cannot change afterwards.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct BalanceStatementRequest {
     /// The instance token of a child of the caller, to read the account of that child.
     /// Empty to read the account of the caller: its client_id, or the local instance
@@ -951,25 +1382,21 @@ pub struct BalanceStatementRequest {
     /// returns more than its own limit in one answer.
     #[prost(uint64, tag = "3")]
     pub to_seq: u64,
-    /// The account of a descendant to read, by its instance_ref: the hash that the
-    /// movements of the account that links it carry (a child_bound). Absent to read the
-    /// account that token names. The node looks for it below the account that token
-    /// names (the caller's own account if token is empty), through the child_bound
-    /// movements, one level at a time. It answers PERMISSION_DENIED if the account is
-    /// not found there. The statement is of the descendant, and can be of an instance
-    /// that has stopped. The instance_ref of the account that token names is also
-    /// accepted: it reads that account, also when the instance stopped. A statement that
-    /// another node wrote comes with relayed set.
+    /// The account of a descendant to read, by its instance_ref: the value of
+    /// BalanceMovement.instance_ref that the account of its parent holds for it. Absent to
+    /// read the account that token names. The node looks for it below the account that
+    /// token names (the caller's own account if token is empty). It answers
+    /// PERMISSION_DENIED if the account is not found there. The statement is of the
+    /// descendant, and can be of an instance that has stopped. The instance_ref of the
+    /// account that token names is also accepted: it reads that account, also when the
+    /// instance stopped. A statement that another node wrote comes with relayed set.
     #[prost(message, optional, tag = "4")]
     pub instance_ref: ::core::option::Option<Hash>,
-    /// How many nodes the read can still go into, with the receiver. It is used only
-    /// with instance_ref. A node that asks one peer for a descendant sends one less. A
-    /// node that asks more peers shares one less between them, in equal parts. A
-    /// receiver that gets 0 refuses. A receiver that gets 1 answers from its own chains
-    /// and asks no peer. If it is absent, the receiver uses its own maximum. A value
-    /// above that maximum becomes the maximum.
-    #[prost(uint32, optional, tag = "5")]
-    pub remaining_hops: ::core::option::Option<u32>,
+    /// Settings of the read, from the caller: a list of Policy in a requirement. A node
+    /// that does not know a setting, or does not understand its value, refuses the
+    /// request. For example: how many nodes the read can still go into.
+    #[prost(message, repeated, tag = "5")]
+    pub policies: ::prost::alloc::vec::Vec<Policy>,
 }
 /// One movement of a balance.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -987,57 +1414,28 @@ pub struct BalanceMovement {
     /// The balance after the movement, in MU.
     #[prost(message, optional, tag = "4")]
     pub balance_after: ::core::option::Option<Amount>,
-    /// What the movement is: "deposit" (a payment on a ledger: of a client, or of the
-    /// instance for its own balance), "credit" (MU that nobody paid in),
-    /// "debit" (the operator took MU), "start" (the initial_mu that the instance got),
-    /// "build", "maintenance" (one period), "child_start" (the account paid the start of a child), "child_bound" (the
-    /// child of a child_start exists; moves nothing), "top_up", "withdrawal", "refund"
-    /// (MU that goes back to the parent), "tunnel", "resource_change", "stop" (the
-    /// account stops; its last movement; moves nothing) or
-    /// "statement_query". A reader treats a kind that it does not
-    /// know as a charge that it did not cause.
-    #[prost(string, tag = "5")]
-    pub kind: ::prost::alloc::string::String,
-    /// The instance that the movement concerns, when it is not the account: the child of
-    /// a child_start, child_bound, top_up, withdrawal or refund. In a statement_query,
-    /// the account that was read. It is a hash of the token, never the token: the hash,
-    /// with the algorithm of its type, of "celaut-ledger-instance:" followed by the
-    /// token.
+    /// What the movement is, and the data of its cause: a Policy in an announcement. The
+    /// formal of its descriptor gives the kind of the movement, the form of its value and
+    /// what each key of the value means. A reader that does not know the formal keeps the
+    /// movement and checks its chain, its seq and its amount. It cannot match the movement
+    /// to a cause: a negative amount is a charge that it cannot verify, and it is not a
+    /// proof of a fault.
+    #[prost(message, optional, tag = "5")]
+    pub kind: ::core::option::Option<Policy>,
+    /// The instance that the movement concerns, when it is not the account, or the account
+    /// that the movement read: the formal of the kind says which. It is an instance_ref
+    /// (see Names).
     #[prost(message, optional, tag = "6")]
     pub instance_ref: ::core::option::Option<Hash>,
-    /// The cause of the movement, as JSON with sorted keys and no spaces. Empty if there
-    /// is none. For a maintenance period: "seconds", and the resources that the node
-    /// priced, each with the id of its formal as the key. For a refund of a charge that
-    /// was not used: "refunds_seq", the seq of that charge. For a child_bound:
-    /// "starts_seq", the seq of the child_start whose child it names, "service_id", the
-    /// value of the content hash of the service of the child, and "service_id_type", the
-    /// type of that hash, both in lowercase hexadecimal (absent in old rows). For a
-    /// start: "execution_name", the value of the name that the receipts of the
-    /// instance carry, in lowercase hexadecimal, and "receipt", the id of its start
-    /// receipt (in BalanceStatement.receipts). For a tunnel: "open" or "bytes",
-    /// "execution_name", and "session", the
-    /// receipt stream of the tunnel when the caller asked for receipts. For a stop:
-    /// "reason", the death reason of the instance, and "leftover", the MU that the
-    /// refund took out of the account. A movement that a party asked for has "actor":
-    /// "operator" (the operator of the node), "client" or "instance". For a top_up or a withdrawal, the
-    /// actor is the father of the instance. A movement that hibernates or wakes an instance
-    /// has "action": "hibernate" or "wake". A wake also has "receipt", the id of the start
-    /// receipt of its new process. The id of a receipt is the hash of the bytes of its
-    /// Signed, as "<type>:<value>", both in lowercase hexadecimal. A movement with no "actor" is one that the node wrote
-    /// by its own rule.
-    #[prost(string, tag = "7")]
-    pub detail: ::prost::alloc::string::String,
     /// The hash of the movement before this one. For the first movement, the genesis
     /// hash of the account: the hash, with the algorithm of its type, of
     /// "celaut-balance-genesis:" followed by the lowercase hexadecimal of the value of
     /// account_ref. The hash of a movement is the hash, with the algorithm that
-    /// prev_hash.type names, of "celaut-balance-movement:" prev_hash "|" seq "~" ts "~"
-    /// hex(amount) "~" hex(balance_after) "~" hex(kind) "~" instance_ref "~"
-    /// hex(detail). In this text, prev_hash and instance_ref are the lowercase
-    /// hexadecimal of their values (an absent instance_ref is empty), the amounts are
-    /// decimal integers, and hex() is the lowercase hexadecimal of the UTF-8. All the
-    /// hashes of one account have the type of BalanceStatement.account_ref.
-    #[prost(message, optional, tag = "8")]
+    /// prev_hash.type names, of "celaut-balance-movement:" followed by the canonical
+    /// encoding of the movement, with its prev_hash. The celaut-gateway layer gives the
+    /// canonical encoding. All the hashes of one account have the type of
+    /// BalanceStatement.account_ref.
+    #[prost(message, optional, tag = "7")]
     pub prev_hash: ::core::option::Option<Hash>,
 }
 /// The answer of GetBalanceStatement. The node signs it (Signed). A statement that is not
@@ -1053,9 +1451,7 @@ pub struct BalanceStatement {
     #[prost(bool, tag = "2")]
     pub relayed: bool,
     /// Which account.
-    /// The account, as a hash: the hash, with the algorithm of its type, of
-    /// "celaut-ledger-account:" followed by the client_id or the instance token. Never
-    /// the credential itself.
+    /// The account_ref of the account (see Names).
     #[prost(message, optional, tag = "3")]
     pub account_ref: ::core::option::Option<Hash>,
     /// In the answer to a read with instance_ref: the service of the instance that the
@@ -1102,9 +1498,10 @@ pub struct BalanceStatement {
     /// movement that it no longer has.
     #[prost(uint64, tag = "12")]
     pub oldest_seq: u64,
-    /// How long the node keeps the movements of a dead account, in days, after its last
-    /// movement. 0 means for ever, which is the default: the movements of an account that
-    /// lives, and of a dead account with anything alive below it, are never deleted. The
+    /// How long the node keeps the movements of the account of an instance that stopped,
+    /// in days, after its last movement. 0 means for ever, which is the default: the node
+    /// never deletes the movements of the account of an instance that has not stopped, nor
+    /// those of an instance that stopped while an instance below it has not stopped. The
     /// field says what the node does. A reader can hold the node to a time only if the
     /// node promises it, in Peer.promises. How a reader judges a gap in the movements is
     /// a decision of the reader.
@@ -1112,52 +1509,40 @@ pub struct BalanceStatement {
     pub retention_days: u32,
     /// The start receipts of the processes whose movements are in this statement: the
     /// start of the instance and each wake, as the node signed them (a Signed
-    /// StartReceipt). The movement of each start and each wake names
-    /// its receipt in its detail. It is the way to get the receipt of a process that no
-    /// caller asked for, for example a wake by a deposit or by the activity window of the
-    /// node. Empty if no process started in the movements of this statement.
+    /// StartReceipt). The movement of each start and each wake names its receipt in its
+    /// kind. It is the way to get the receipt of a process that no caller asked for, for
+    /// example a wake by a deposit or by the activity window of the node. Empty if no
+    /// process started in the movements of this statement.
     #[prost(message, repeated, tag = "14")]
     pub receipts: ::prost::alloc::vec::Vec<Signed>,
 }
-/// What a node attests about a new process of an instance. The node signs one for each
-/// process: the answer of StartService gives the first one. Each wake of the instance has
-/// one more, with the same envs_salt as the first one. BalanceStatement.receipts gives
-/// all of them.
+/// The first message of a ServiceTunnel: the instance and the port to reach. The instance
+/// is the instance of token, or a descendant of it. The node finds a descendant below
+/// the instance of token, as GetBalanceStatement does with instance_ref. The caller needs
+/// no token of the descendant, and the node gives no token. The descendant can be on
+/// another node. Then the node relays the bytes to that node, one hop at a time, each hop
+/// with the token that the node holds there. The descendant pays the traffic on the node
+/// that runs it.
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct StartReceipt {
-    /// When the node signed, in unix seconds, on the clock of the node.
-    #[prost(uint64, tag = "1")]
-    pub ts: u64,
-    /// The name of the execution.
+pub struct TunnelRequest {
+    /// The token of an instance that the caller holds. For a tunnel to a descendant, it
+    /// can be the token of an instance that stopped, while the node keeps its row.
+    #[prost(string, tag = "1")]
+    pub token: ::prost::alloc::string::String,
+    /// The descendant, by its instance_ref (BalanceMovement.instance_ref). Absent for the
+    /// instance of token.
     #[prost(message, optional, tag = "2")]
-    pub execution_name: ::core::option::Option<Hash>,
-    /// The service of the instance, as the content hash with which the registry of the
-    /// node keeps it.
-    #[prost(message, optional, tag = "3")]
-    pub service_id: ::core::option::Option<Hash>,
-    /// The hash, with the algorithm of its type, of the salt of the start
-    /// (ServiceInstance.envs_salt) followed by the UTF-8 of the canonical text of the
-    /// environment variables that the service got. The celaut-gateway layer gives the
-    /// canonical text.
-    #[prost(message, optional, tag = "4")]
-    pub envs_digest: ::core::option::Option<Hash>,
-    /// The Configuration.initial_mu of the start, in MU: what the node charged the caller,
-    /// the build included. It is the amount of the "start" movement of the instance in its
-    /// balance statement. 0 for a wake.
-    #[prost(message, optional, tag = "5")]
-    pub initial_mu: ::core::option::Option<Amount>,
-    /// What the node reserved for the process: the resolved figures, with the floors of
-    /// the node applied, and not what the manifest declared. They are what the maintenance
-    /// charge prices. A list of Quantity, with only formals of resources. Empty in a start
-    /// that the node gave to a peer: the executor reserved them and this node does not
-    /// attest them.
-    #[prost(message, repeated, tag = "6")]
-    pub reserved: ::prost::alloc::vec::Vec<Quantity>,
-    /// Other facts of the start that the node attests: a list of Policy in an
-    /// announcement. For example: the guest kernel that the instance boots, and the model
-    /// of each device that the node attached. A reader keeps a fact that it does not know.
-    #[prost(message, repeated, tag = "7")]
-    pub facts: ::prost::alloc::vec::Vec<Policy>,
+    pub instance_ref: ::core::option::Option<Hash>,
+    /// The port of the slot to reach. It must be one of the Instance.uri_slot.internal_port
+    /// values of the instance of the tunnel.
+    #[prost(uint32, tag = "3")]
+    pub port: u32,
+    /// Settings of the tunnel, from the caller: a list of Policy in a requirement. A node
+    /// that does not know a setting, or does not understand its value, refuses the
+    /// request. For example: the checkpoints of the stream, or how many nodes the tunnel
+    /// can still go into.
+    #[prost(message, repeated, tag = "4")]
+    pub policies: ::prost::alloc::vec::Vec<Policy>,
 }
 /// The events of one direction of a stream, up to a checkpoint.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1173,23 +1558,25 @@ pub struct EventChain {
     #[prost(message, optional, tag = "3")]
     pub head: ::core::option::Option<Hash>,
 }
-/// What a node attests about a ServiceTunnel stream, up to a point. The node sends one
-/// from time to time when the TunnelRequest asks for receipts. The chains cover all the
-/// messages of the tunnel that the meter accepted, and nothing else.
+/// What a node attests about a ServiceTunnel stream, up to a point. The node signs it
+/// (Signed), and sends one from time to time when a setting of the TunnelRequest asks
+/// for them. The chains cover all the messages of the tunnel that the meter accepted,
+/// and nothing else. A checkpoint is evidence against the node, never for the node. The
+/// celaut-gateway layer gives how to calculate each hash.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct TunnelCheckpoint {
     /// When the node signed, in unix seconds, on the clock of the node.
     #[prost(uint64, tag = "1")]
     pub ts: u64,
-    /// The name of the execution.
+    /// The execution_name of the stream (see Names).
     #[prost(message, optional, tag = "2")]
     pub execution_name: ::core::option::Option<Hash>,
     /// A random identifier of the stream, that the node selects when the stream starts.
     #[prost(bytes = "vec", tag = "3")]
     pub session: ::prost::alloc::vec::Vec<u8>,
-    /// The internal port of the slot of the tunnel.
+    /// The port of the slot of the tunnel.
     #[prost(uint32, tag = "4")]
-    pub slot: u32,
+    pub port: u32,
     /// The number of the checkpoint in the stream: 1 for the first, and one more for each
     /// next checkpoint.
     #[prost(uint64, tag = "5")]
@@ -1206,8 +1593,8 @@ pub struct TunnelCheckpoint {
     #[prost(message, optional, tag = "8")]
     pub from_instance: ::core::option::Option<EventChain>,
     /// What the node charged the instance for this tunnel up to the checkpoint, in MU: the
-    /// charge to open it and the traffic it billed. It is the sum of the "tunnel"
-    /// movements of this session in the balance statement.
+    /// charge to open it and the traffic it billed. It is the sum of the movements of
+    /// this session in the balance statement.
     #[prost(message, optional, tag = "9")]
     pub mu_charged: ::core::option::Option<Amount>,
 }
@@ -1287,371 +1674,4 @@ pub struct ReputationProof {
     /// The opinions.
     #[prost(message, repeated, tag = "3")]
     pub opinions: ::prost::alloc::vec::Vec<ReputationOpinion>,
-}
-/// The answer of StartService.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct ServiceInstance {
-    /// The instance token. It is the credential for StopService, ModifyDeposit,
-    /// GetMetrics, ServiceTunnel and the optional protocol celaut-observe.
-    #[prost(string, tag = "1")]
-    pub token: ::prost::alloc::string::String,
-    /// The addresses of the instance.
-    #[prost(message, optional, tag = "2")]
-    pub instance: ::core::option::Option<Instance>,
-    /// 16 random bytes that the node selects for each start: the salt of
-    /// StartReceipt.envs_digest. No signature covers it. A verifier refuses a salt of
-    /// another length.
-    #[prost(bytes = "vec", tag = "3")]
-    pub envs_salt: ::prost::alloc::vec::Vec<u8>,
-    /// The start receipt of the instance: a Signed StartReceipt of the node that
-    /// answers. When the node gave the start to a peer, it signs the receipt as the
-    /// executor, with the token that the caller got.
-    #[prost(message, optional, tag = "4")]
-    pub receipt: ::core::option::Option<Signed>,
-}
-/// A message that a party signed, as the exact bytes that it signed. One form is for
-/// every signed message of this contract: a Peer, an offer, a balance statement, an
-/// execution receipt, a reputation proof, the binding of a client to a peer.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct Signed {
-    /// A serialized Body: the exact bytes that the signer signed. A reader verifies the
-    /// signature on these bytes as they came, and never on a second serialization of
-    /// them. A node that passes the message on sends these bytes with no change.
-    #[prost(bytes = "vec", tag = "1")]
-    pub body: ::prost::alloc::vec::Vec<u8>,
-    /// The signature of body, as the bytes that the scheme defines. A reader that cannot
-    /// verify the scheme, by itself or with a service that it trusts for that scheme,
-    /// reads the message as not signed. A message with an empty signature is not signed.
-    #[prost(bytes = "vec", tag = "2")]
-    pub signature: ::prost::alloc::vec::Vec<u8>,
-}
-/// Nested message and enum types in `Signed`.
-pub mod signed {
-    /// What the party signed.
-    #[derive(Clone, PartialEq, ::prost::Message)]
-    pub struct Body {
-        /// The schema of the content. Its formal names the type of the content and the
-        /// source files of the contract that define it and the messages that it
-        /// contains, with their comments, as documents, by their ids. Its tags give the
-        /// full name of the type, for example "celaut.Peer". A reader refuses a context
-        /// that is not the type that the place needs. It reads the content only if it
-        /// knows the formal, or if it reads the formal and decides that the two schemas
-        /// agree. The formal is not empty.
-        #[prost(message, optional, tag = "1")]
-        pub context: ::core::option::Option<super::Descriptor>,
-        /// The public key of the signer, as the bytes that the scheme defines. This
-        /// contract gives it no length and no encoding. Its lowercase hexadecimal is the
-        /// id of the signer: for a node, its peer_id.
-        #[prost(bytes = "vec", tag = "2")]
-        pub signer: ::prost::alloc::vec::Vec<u8>,
-        /// The signature scheme: the cryptography of signer and of signature. Nodes
-        /// compare it by the exact bytes of its formal. A scheme with more than one key
-        /// or algorithm is one scheme with one formal. A reader refuses a scheme with an
-        /// empty formal.
-        #[prost(message, optional, tag = "3")]
-        pub scheme: ::core::option::Option<super::Descriptor>,
-        /// The serialized message of the type that context gives.
-        #[prost(bytes = "vec", tag = "4")]
-        pub content: ::prost::alloc::vec::Vec<u8>,
-        /// The bibliography of the body: descriptors that the formals of context, of scheme
-        /// and of each Descriptor in content name by their ids, at any depth. It has the
-        /// rules of Service.bibliography: the writer selects the entries and their order,
-        /// the signature covers the list, and a reader uses it as a source of descriptors
-        /// and does not refuse the message because of it.
-        #[prost(message, repeated, tag = "5")]
-        pub bibliography: ::prost::alloc::vec::Vec<super::Descriptor>,
-    }
-}
-/// What a node announces about itself: its addresses, its prices and its resources. The
-/// node signs it (Signed): the signer is the identity of the node. A reader refuses a
-/// Peer that is not in a Signed with a signature that verifies. Each list of a Peer is an
-/// announcement: a reader keeps an entry that it does not know, and does not use it.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Peer {
-    /// The unix time of the announcement, in seconds. A reader accepts a Peer only if its
-    /// ts is more than the ts of the last Peer that it accepted from the same signer.
-    #[prost(uint64, tag = "1")]
-    pub ts: u64,
-    /// Where the node is.
-    /// All the addresses of the node.
-    #[prost(message, repeated, tag = "2")]
-    pub uri: ::prost::alloc::vec::Vec<Uri>,
-    /// What the node charges, and what it limits.
-    /// The payment contracts that the node accepts, and the value of each in MU. They are
-    /// the same for all the addresses.
-    #[prost(message, repeated, tag = "3")]
-    pub payment_contracts: ::prost::alloc::vec::Vec<ContractRate>,
-    /// The rates of the node: what it charges for each resource and for each action.
-    /// Each rate is a base price. A condition or a promise of the node can say how the
-    /// price changes.
-    #[prost(message, repeated, tag = "4")]
-    pub rates: ::prost::alloc::vec::Vec<Rate>,
-    /// The limits of the node. They are for one client (the caller that pays for the
-    /// instance), or as their formal says.
-    #[prost(message, repeated, tag = "5")]
-    pub limits: ::prost::alloc::vec::Vec<Limit>,
-    /// What the node can run.
-    /// The maximum resources that the node supports, one entry for each architecture
-    /// that it runs. If the list is not empty, the node does not run an architecture
-    /// that is not in it. If the list is empty, the node gives no data about its
-    /// resources. Each value is a limit of capacity, not the free capacity now. The node
-    /// can refuse a request that fits, because of load. The node always refuses a
-    /// request that does not fit. Before a caller asks for a cost or for availability,
-    /// it can skip a node whose entry does not fit the request.
-    #[prost(message, repeated, tag = "6")]
-    pub resources: ::prost::alloc::vec::Vec<ArchitectureResources>,
-    /// The devices that the node can give to an instance (see Device). One entry is one
-    /// device as the guest sees it, as the node is configured now: a physical device or
-    /// a part of one. The node repeats an entry for each device that it has, so this
-    /// list can have two entries with the same architecture. The order of the list has
-    /// no meaning. The values are a limit of capacity, not the free capacity now.
-    /// GetResourceAvailability gives the real answer. This list is not Peer.resources:
-    /// a reader does not read a device architecture as a main architecture.
-    #[prost(message, repeated, tag = "7")]
-    pub devices: ::prost::alloc::vec::Vec<ArchitectureResources>,
-    /// How the node behaves. The two lists have the meaning of the lists of
-    /// EstimatedCost, but here they are announcements: they say what the node does now.
-    /// The lists of the offer are the authority for one instance.
-    /// The conditions of the node: a list of Policy in an announcement. For example: the
-    /// hours in which it takes new work, or how its price changes when a resource is
-    /// scarce.
-    #[prost(message, repeated, tag = "8")]
-    pub conditions: ::prost::alloc::vec::Vec<Policy>,
-    /// The promises of the node: a list of Policy in an announcement. For example: the
-    /// maximum scarcity multiplier, or a notice period before a stop.
-    #[prost(message, repeated, tag = "9")]
-    pub promises: ::prost::alloc::vec::Vec<Policy>,
-}
-/// A client of the node: the identity of a caller. The node gives balance and limits
-/// calls for each client. To bind a client to a peer, the caller also sends a Signed
-/// Client that has only the client_id, signed by the identity key of that peer.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct Client {
-    /// The identifier of the client: 32 lowercase hexadecimal characters.
-    #[prost(string, tag = "1")]
-    pub client_id: ::prost::alloc::string::String,
-    /// The challenge of a PoWRequired, without a change. Only in the GenerateClient
-    /// request that answers a PoWRequired.
-    #[prost(string, optional, tag = "2")]
-    pub challenge: ::core::option::Option<::prost::alloc::string::String>,
-    /// The solution of the proof of work. Only with challenge.
-    #[prost(string, optional, tag = "3")]
-    pub pow_solution: ::core::option::Option<::prost::alloc::string::String>,
-}
-/// The answer of GenerateClient when the node needs a proof of work before it gives a
-/// new client.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct PoWRequired {
-    /// The proof of work. Its formal is the rule of the work, as a text that a program
-    /// can read.
-    #[prost(message, optional, tag = "1")]
-    pub descriptor: ::core::option::Option<Descriptor>,
-    /// The challenge. Send it back without a change, with the solution.
-    #[prost(string, tag = "2")]
-    pub challenge: ::prost::alloc::string::String,
-    /// The difficulty of the work, as a number in the unit that the formal defines. It is
-    /// a copy for the caller: the node uses the difficulty in the challenge.
-    #[prost(uint32, tag = "3")]
-    pub difficulty: u32,
-}
-/// The guard of a StartService request that a node can forward to its peers. It stops a
-/// request that comes back to a node, and it limits the depth of the tree. The node
-/// ignores the guard of a request from one of its local instances. That request starts
-/// a new tree.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RecursionGuard {
-    /// The name of the whole tree of requests. A node forwards it without a change.
-    /// While a node answers a request with this token, it refuses each other request
-    /// with the same token. If the token is empty, the node starts a new tree with a new
-    /// token. The node refuses a token that is longer than 128 characters, or that has
-    /// characters other than A-Z, a-z, 0-9, ".", "_", ":" and "-".
-    #[prost(string, tag = "1")]
-    pub token: ::prost::alloc::string::String,
-    /// How many nodes the tree can still go into, with the receiver. Each forward sends
-    /// one less. A receiver that gets 0 refuses. If it is absent, the receiver uses its
-    /// own maximum. A value more than the maximum of the receiver becomes that maximum.
-    /// A receiver that gets 1 can do the work, but it does not forward the request.
-    #[prost(uint32, optional, tag = "2")]
-    pub remaining_hops: ::core::option::Option<u32>,
-}
-/// The reference of a StartService request, chosen by the caller. With it, the
-/// request is idempotent: a caller that lost the answer asks again with the same
-/// reference and learns what the node did.
-///
-/// The node keys the reference by the caller: its client_id, or the local instance that
-/// asks. The same reference from another caller is another start. A second request with
-/// the same reference and caller does not start anything and charges nothing:
-///    * after the first start succeeded, the node returns the same ServiceInstance;
-///    * while the first start runs, the node refuses with ABORTED, and the caller asks
-///      again later;
-///    * after the first start failed, the node refuses with FAILED_PRECONDITION and the
-///      error of that start.
-/// A request that the node answers from its reference needs no service: a Client and a
-/// StartReference are enough. The StartReference must come before the hashes of the
-/// service: the node can begin the start at the first one, and a reference that comes
-/// after that is ignored.
-///
-/// A start with a reference whose call ends before the answer keeps its instance: the
-/// caller can ask for it again. With no reference, the node stops that instance.
-///
-/// The node keeps a reference while its instance lives, and after the start ended as long
-/// as it keeps the child_start movement that pays the start (see
-/// BalanceStatement.retention_days). The child_start movement that pays the start carries
-/// the reference, in hex, in detail.start_ref. A caller can then tell which request
-/// caused each start that it paid for.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct StartReference {
-    /// From 1 to 64 bytes. The node refuses a longer reference.
-    #[prost(bytes = "vec", tag = "1")]
-    pub r#ref: ::prost::alloc::vec::Vec<u8>,
-}
-/// The answer of a request that a node accepts or refuses: IntroducePeer,
-/// AssociateClient, ModifyDeposit and PushReputationProof.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct Ack {
-    /// True if the node did what the request asked.
-    #[prost(bool, tag = "1")]
-    pub accepted: bool,
-    /// Why the node refused. Empty if accepted is true. For a person: do not parse it.
-    #[prost(string, tag = "2")]
-    pub reason: ::prost::alloc::string::String,
-}
-/// A device that is attached to an instance now.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct AttachedDevice {
-    /// The identifier of the device for this instance. The node makes it when it
-    /// attaches the device. It stays the same until the node detaches the device. An id
-    /// is not valid for another instance.
-    #[prost(string, tag = "1")]
-    pub id: ::prost::alloc::string::String,
-    /// The architecture, the resources and the facts of the device that the node gave.
-    #[prost(message, optional, tag = "2")]
-    pub device: ::core::option::Option<ArchitectureResources>,
-    /// The address of the device in the guest, in the form that the architecture of the
-    /// device defines. The service finds the device with it.
-    #[prost(string, tag = "3")]
-    pub guest_address: ::prost::alloc::string::String,
-    /// The position of the entry of Container.devices that this device fills.
-    #[prost(uint32, tag = "4")]
-    pub entry: u32,
-}
-/// A change of the devices of an instance. The node never changes a device that the
-/// change does not name.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct DeviceChange {
-    /// The devices to attach. One entry is one new device.
-    #[prost(message, repeated, tag = "1")]
-    pub attach: ::prost::alloc::vec::Vec<device_change::Attach>,
-    /// The ids (AttachedDevice.id) of the devices to detach. Only a device of an entry
-    /// with a setting to attach on request. The service must have released each device
-    /// in the guest before it asks. An unknown id is an error.
-    #[prost(string, repeated, tag = "2")]
-    pub detach: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// The devices to resize. Any device that the instance has, also one that the node
-    /// attached at the start. A node that cannot change a resource of a device refuses,
-    /// and its reason names the formal of that resource.
-    #[prost(message, repeated, tag = "3")]
-    pub resize: ::prost::alloc::vec::Vec<device_change::Resize>,
-}
-/// Nested message and enum types in `DeviceChange`.
-pub mod device_change {
-    /// A device to attach.
-    #[derive(Clone, PartialEq, ::prost::Message)]
-    pub struct Attach {
-        /// The position of the entry in Container.devices. The instance must not have
-        /// a device for that entry now: the entry has a setting to attach the device on
-        /// request, or its device failed.
-        #[prost(uint32, tag = "1")]
-        pub entry: u32,
-        /// The resources that the instance asks for, as a list of Quantity with only
-        /// formals of resources of the device. A resource that is not in the list has
-        /// its value in at_init of the entry. Each value must not be more than at_most
-        /// of the entry.
-        #[prost(message, repeated, tag = "2")]
-        pub resources: ::prost::alloc::vec::Vec<super::Quantity>,
-    }
-    /// A new value for the resources of a device that the instance has now.
-    #[derive(Clone, PartialEq, ::prost::Message)]
-    pub struct Resize {
-        /// The id of the device (AttachedDevice.id). An unknown id is an error.
-        #[prost(string, tag = "1")]
-        pub id: ::prost::alloc::string::String,
-        /// The resources that the instance asks for, as in Attach.resources. A resource
-        /// that is not in the list keeps the value of the device.
-        #[prost(message, repeated, tag = "2")]
-        pub resources: ::prost::alloc::vec::Vec<super::Quantity>,
-    }
-}
-/// The state of an instance now: the answer of GetMetrics and of
-/// ModifyServiceSystemResources.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct InstanceState {
-    /// The resources of the instance now, as a list of Quantity with only formals of
-    /// resources.
-    #[prost(message, repeated, tag = "1")]
-    pub resources: ::prost::alloc::vec::Vec<Quantity>,
-    /// The balance of the instance, in MU.
-    #[prost(message, optional, tag = "2")]
-    pub balance: ::core::option::Option<Amount>,
-    /// The devices that the instance has now, also the ones that the node attached at
-    /// the start. Empty if the instance has none.
-    #[prost(message, repeated, tag = "3")]
-    pub devices: ::prost::alloc::vec::Vec<AttachedDevice>,
-    /// True if the instance is hibernated now: it has no process (see "The life of an
-    /// instance").
-    #[prost(bool, tag = "4")]
-    pub hibernated: bool,
-    /// The addresses of the instance now. They can change when the node places the
-    /// instance again.
-    #[prost(message, optional, tag = "5")]
-    pub instance: ::core::option::Option<Instance>,
-}
-/// The request of ModifyServiceSystemResources. A node that cannot change a resource of a
-/// running instance refuses the request, and its reason names the formal of that
-/// resource.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct ModifyServiceSystemResourcesInput {
-    /// The resources that the instance asks for, as a list of Quantity with only
-    /// formals of resources. A resource that is not in the list keeps the value of the
-    /// instance. Each value must not be more than the at_most of the service. A request
-    /// has no benchmarks. A value never hibernates or wakes the instance: only the field
-    /// hibernated does. For a hibernated instance, the resources are the ones that it
-    /// gets when it wakes.
-    #[prost(message, repeated, tag = "1")]
-    pub resources: ::prost::alloc::vec::Vec<Quantity>,
-    /// The instance token. Optional. If it is set, the node changes that instance, whoever
-    /// sends the request, and the instance that the token names pays for the call. If the
-    /// parent of the instance is a client, the request must also have that Client. If it
-    /// is not set, the node changes the local instance that sends the request, which it
-    /// finds by the address of the caller.
-    #[prost(string, tag = "2")]
-    pub service_token: ::prost::alloc::string::String,
-    /// A change of the devices of the instance. If it is not set, the devices do not
-    /// change. A node that cannot do a part of the change refuses the request, and
-    /// never ignores a part. The change is only for an instance that runs: the node
-    /// refuses it for a hibernated instance, also in a request that wakes it. The new
-    /// process asks after the wake.
-    #[prost(message, optional, tag = "3")]
-    pub devices: ::core::option::Option<DeviceChange>,
-    /// The state that the instance asks for. True: the node hibernates the instance.
-    /// False: the node wakes it. Absent: the state does not change. A request can set
-    /// the resources and the state together: the node applies the resources first. A
-    /// request that asks for the state that the instance has already is not an error.
-    /// A node that cannot hibernate the instance refuses, and gives the reason. See "The
-    /// life of an instance".
-    #[prost(bool, optional, tag = "4")]
-    pub hibernated: ::core::option::Option<bool>,
-}
-/// The request of ModifyDeposit.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ModifyDepositInput {
-    /// The change of the balance of the instance, in MU. A positive value moves balance
-    /// from the parent of the instance to the instance. The parent is the client or the
-    /// instance that started it. A negative value moves balance from the instance back
-    /// to the parent.
-    #[prost(message, optional, tag = "1")]
-    pub difference: ::core::option::Option<Amount>,
-    /// The instance token.
-    #[prost(string, tag = "2")]
-    pub service_token: ::prost::alloc::string::String,
 }

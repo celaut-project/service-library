@@ -538,6 +538,7 @@ impl<N: Node> DependencyManager<N> {
         let initial = configuration.initial_mu.as_ref().map(|a| a.n.as_str());
         let faults = crate::receipt::check_start(
             receipt,
+            &started.envs_salt,
             peer_id.as_deref(),
             &started.token,
             hash,
@@ -802,9 +803,9 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use bee_rpc::buffer::Buffer;
-    use celaut_proto::celaut::instance::{Uri, UriSlot};
+    use celaut_proto::celaut::instance::UriSlot;
     use celaut_proto::celaut::service::{api::Slot, Api};
-    use celaut_proto::celaut::{Instance, ServiceInstance as Started};
+    use celaut_proto::celaut::{Instance, ServiceInstance as Started, Uri};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
@@ -848,7 +849,8 @@ mod tests {
                         internal_port: 50051,
                         uri: vec![Uri {
                             ip: "10.0.0.2".into(),
-                            port: 40000 + n as i32,
+                            port: 40000 + n as u32,
+                            ..Default::default()
                         }],
                     }],
                 }
@@ -856,6 +858,7 @@ mod tests {
             Ok(Started {
                 token: format!("t{n}"),
                 instance: Some(instance),
+                envs_salt: Vec::new(),
                 receipt: None,
             })
         }
@@ -983,19 +986,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_package_is_sent_with_the_first_instance_and_the_next_start_by_hash() {
+        use crate::package::{HashTag, Metadata};
         use bee_rpc::bee_file::write_bee;
         use bee_rpc::frame::{serialize_part, Part};
-        use celaut_proto::celaut::metadata::{hash_tag::Hash, HashTag};
-        use celaut_proto::celaut::Metadata;
+        use celaut_proto::celaut::Hash;
         let metadata = Metadata {
             hashtag: Some(HashTag {
                 hash: vec![Hash {
                     r#type: crate::gateway::SHA3_256_TYPE.to_vec(),
                     value: vec![3; 32],
                 }],
-                ..Default::default()
             }),
-            ..Default::default()
         };
         let path = std::env::temp_dir().join(format!("pool-{}.bee", std::process::id()));
         let mut buffers: Vec<_> = serialize_part(&Part::new(1, metadata.encode_to_vec())).collect();
@@ -1203,20 +1204,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_package_with_a_bad_block_is_refused_unless_the_check_is_off() {
+        use crate::package::{HashTag, Metadata};
         use bee_rpc::bee_file::write_bee;
         use bee_rpc::buffer::buffer::{block::Hash as BlockHash, Block};
         use bee_rpc::frame::{serialize_part, Part};
-        use celaut_proto::celaut::metadata::{hash_tag::Hash, HashTag};
-        use celaut_proto::celaut::Metadata;
+        use celaut_proto::celaut::Hash;
         let metadata = Metadata {
             hashtag: Some(HashTag {
                 hash: vec![Hash {
                     r#type: crate::gateway::SHA3_256_TYPE.to_vec(),
                     value: vec![3; 32],
                 }],
-                ..Default::default()
             }),
-            ..Default::default()
         };
         let marker = || Buffer {
             block: Some(Block {

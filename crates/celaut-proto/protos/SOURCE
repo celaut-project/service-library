@@ -1,3 +1,5 @@
-celaut-project/nodo 8064f24413254eee87c15a632d2abacd4e88f0e5 (dev) contract/celaut.proto sha256 dea7a606f54e7249ecf223d8ee026c3c501b8ac553cc3d88288bcbd8ac3e6284
-celaut-project/nodo 8064f24413254eee87c15a632d2abacd4e88f0e5 (dev) contract/buffer.proto sha256 ea3ca881c6170a408c466f66bd28bfa5335e00e552e8898c8c705eeb60da7054
+celaut-project/nodo c2a61f6fa1868f451375adac8b624f9b64da4449 (dev) contract/celaut.proto sha256 6e9f198d6fc543e02dc79cf3cfa49c655f97c686620c6c845c1140393186a49a
+celaut-project/nodo c2a61f6fa1868f451375adac8b624f9b64da4449 (dev) contract/buffer.proto sha256 ea3ca881c6170a408c466f66bd28bfa5335e00e552e8898c8c705eeb60da7054
+celaut-project/nodo c2a61f6fa1868f451375adac8b624f9b64da4449 (dev) contract/extensions/chat.proto sha256 c9f5a5c3dd3bf8c4a1e4aa9ea3df4524316c41b8f79372740e7d9035c9c3e0c3
+celaut-project/nodo c2a61f6fa1868f451375adac8b624f9b64da4449 (dev) contract/extensions/observe.proto sha256 23d711969c4ee3054b141a69080c6e646aabb527bf113490a1a62122d7ce2f80
 The descriptors of the contract (contract/descriptors) are not copied here: nodo is the reference for them, and the packer puts the descriptors of a service.
