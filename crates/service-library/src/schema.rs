@@ -7,7 +7,7 @@
 //! `class`, `language` (the ids of the documents of the language) and `type`.
 //!
 //! The text is built from the bytes of the files of `celaut-proto/protos` and the documents
-//! in `contract/` of this crate (see `contract/SOURCE`), as nodo builds it, so a change to a
+//! in `contract/` of this crate (see `contract.lock`), as nodo builds it, so a change to a
 //! byte of a definition, also of a comment, is a new schema. A reader opens a content only
 //! when the context is the schema of the type that it needs, by the exact bytes of the
 //! formal (`schemas.is_schema_of`).

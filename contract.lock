@@ -1,0 +1,27 @@
+# Files of the contract that this repository copies from nodo.
+# Nodo is the only source. Do not edit the copies by hand: run scripts/sync_contract.py.
+# To move to a new commit of nodo: python3 scripts/sync_contract.py sync --commit <40 hex digits>
+nodo   = celaut-project/nodo
+commit = 5c66f1859c647abcb344d5fd316443a87c08fe64
+
+# The text of the types. The schema of a signed content (src/schema.rs) is built
+# from these files and the files that they import.
+contract/celaut.proto -> crates/celaut-proto/protos/celaut.proto
+contract/buffer.proto -> crates/celaut-proto/protos/buffer.proto
+contract/extensions/ -> crates/celaut-proto/protos/extensions/
+
+# Descriptors. The packer puts the descriptors of a service, so only the descriptors
+# that this code reads are here. A directory of nodo is a whole directory here.
+contract/descriptors/documents/stone.descriptor -> crates/service-library/contract/descriptors/documents/stone.descriptor
+contract/descriptors/documents/protobuf-dev-proto3-spec-7712b0c3.descriptor -> crates/service-library/contract/descriptors/documents/protobuf-dev-proto3-spec-7712b0c3.descriptor
+contract/descriptors/documents/protobuf-dev-encoding-7712b0c3.descriptor -> crates/service-library/contract/descriptors/documents/protobuf-dev-encoding-7712b0c3.descriptor
+contract/descriptors/signatures/schemes/ed25519.descriptor -> crates/service-library/contract/descriptors/signatures/schemes/ed25519.descriptor
+contract/descriptors/terms/promises/launch-load.descriptor -> crates/service-library/contract/descriptors/terms/promises/launch-load.descriptor
+contract/descriptors/quantities/resources/cpu.descriptor -> crates/service-library/contract/descriptors/quantities/resources/cpu.descriptor
+contract/descriptors/quantities/resources/memory.descriptor -> crates/service-library/contract/descriptors/quantities/resources/memory.descriptor
+contract/descriptors/quantities/resources/disk.descriptor -> crates/service-library/contract/descriptors/quantities/resources/disk.descriptor
+contract/descriptors/policies/tunnel_request/receipts.descriptor -> crates/service-library/contract/descriptors/policies/tunnel_request/receipts.descriptor
+contract/descriptors/networks/ -> crates/service-library/contract/descriptors/networks/
+contract/descriptors/concepts/ergo-proof-of-work.descriptor -> crates/service-library/contract/descriptors/concepts/ergo-proof-of-work.descriptor
+contract/descriptors/concepts/bitcoin-proof-of-work.descriptor -> crates/service-library/contract/descriptors/concepts/bitcoin-proof-of-work.descriptor
+contract/descriptors/protocols/address/tcp.descriptor -> crates/service-library/contract/descriptors/protocols/address/tcp.descriptor

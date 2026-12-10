@@ -9,7 +9,7 @@ The library of a Celaut service, in Rust. It is the rewrite of
 
 | Part | What it does |
 |---|---|
-| `crates/celaut-proto` | The protobuf types of the gateway (`celaut.proto`, `buffer.proto`) and of the extensions `celaut.chat` and `celaut.observe` (`extensions/chat.proto`, `extensions/observe.proto`), copied from nodo `dev` c2a61f6f (`celaut.proto` sha256 `6e9f198d…`). `protos/SOURCE` has the commit and the hash of each file. |
+| `crates/celaut-proto` | The protobuf types of the gateway (`celaut.proto`, `buffer.proto`) and of the extensions `celaut.chat` and `celaut.observe` (`extensions/chat.proto`, `extensions/observe.proto`), copied from nodo `dev` (see `contract.lock`). |
 | `service-library::config` | Reads the `ConfigurationFile` of `/__config__`: the gateway address and the memory limit. |
 | `service-library::gateway` | The calls of a service: `StartService` (by hash), `StopService` (with retries), `ModifyDeposit`, `GetMetrics`, `GetServiceEstimatedCost`. A service sends no `Client`. |
 | `service-library::gateway` (more) | `ModifyServiceSystemResources` (`modify_resources`) and `ServiceTunnel` (`tunnel`: one request and one answer). |
@@ -132,6 +132,23 @@ To make the vectors again, after a change of nodo:
         /path/to/service-library/crates/service-library/tests/data/gen_node_vectors.py \
         /path/to/service-library/crates/service-library/tests/data
 
+## The contract comes from nodo
+
+Nodo is the only source of the contract: the `.proto` files and the descriptors. This
+repository holds no hand-made copy. The file `contract.lock` has the commit of nodo and the
+rules `source -> destination`. A rule with a `/` at the end of both paths is a whole directory.
+A directory is a mirror: the script removes the files that nodo does not have there.
+
+The script `scripts/sync_contract.py` needs Python 3 only. It downloads the commit from GitHub.
+
+    python3 scripts/sync_contract.py                  # write the files of contract.lock
+    python3 scripts/sync_contract.py sync --commit <40 hex digits>   # move the pin, then write
+    python3 scripts/sync_contract.py check            # change nothing; exit 1 if a file differs
+
+The CI runs `check`. Do not edit a copied file by hand: the next sync removes the change.
+After you move the pin, run the tests, and make the vectors again with
+`crates/service-library/tests/data/gen_node_vectors.py`.
+
 ## Breaking changes in 0.11.0
 
 0.11.0 follows nodo `dev` c2a61f6f (`celaut.proto` sha256 `6e9f198d…`). The generated types of
@@ -221,7 +238,7 @@ again on that nodo.
     cargo test
 
 The generated code of `celaut-proto` is committed, so a build needs no `protoc`. To move to a
-newer `celaut.proto`, copy `contract/celaut.proto` and `contract/buffer.proto` from nodo `dev` (or `stable`), update `protos/SOURCE`, and regenerate with the tool that chatui uses
+newer `celaut.proto`, move the pin of `contract.lock` (see the next section), and regenerate with the tool that chatui uses
 (`rust/tools/gen-protos`).
 
 ## License

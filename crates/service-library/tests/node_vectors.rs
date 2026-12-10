@@ -2,7 +2,7 @@
 //!
 //! `tests/data/node_vectors.json` and `tests/data/node_receipts.json` are made by
 //! `tests/data/gen_node_vectors.py`, which runs the real digest and signature functions of nodo
-//! (celaut-project/nodo c2a61f6f, the commit of `celaut-proto/protos/SOURCE`) with the fixed key
+//! (celaut-project/nodo 5c66f185, the commit of `contract.lock`) with the fixed key
 //! `000102..1f`. Each message is stored as protobuf bytes, so the test also reads the wire of
 //! nodo with the prost types of this library: a field with a different number gives a
 //! different digest, and fails here.

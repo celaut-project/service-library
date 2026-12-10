@@ -2,7 +2,7 @@
 //!
 //! The `.proto` files in `protos/` are copied from
 //! [celaut-project/nodo](https://github.com/celaut-project/nodo) (`contract/`). The commit
-//! is in `protos/SOURCE`. The Rust code in `src/gen/` is generated from them with
+//! is in `contract.lock`, at the root of the repository. The Rust code in `src/gen/` is generated from them with
 //! `prost-build` and committed, so a build needs no `protoc`.
 
 #![allow(clippy::all, missing_docs)]
