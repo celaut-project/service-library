@@ -5,11 +5,12 @@ description: How a Celaut service, and an AI agent that runs as one, talks to it
 
 # A Celaut service and its node
 
-A service runs on a node. The node writes `/__config__` (a `ConfigurationFile`) and the
-service reads from it where its gateway is. Use the `service-library` crate for all of this
-(`NodeConfig::load`, `Gateway::new`, `DependencyManager`). The wire details come from
-`celaut.proto` in `crates/celaut-proto/protos/` (synced from nodo `dev` c2a61f6f, `celaut.proto`
-sha256 `6e9f198d…`; see `SOURCE`).
+A service runs on a node. A service that has `"config_file": true` in its `service.json` gets
+`/__config__` (a `ConfigurationFile`), and it reads from it where its gateway is. With no such
+key the node writes no file, and `NodeConfig::load` returns an error. Use the `service-library`
+crate for all of this (`NodeConfig::load`, `Gateway::new`, `DependencyManager`). The wire
+details come from `celaut.proto` in `crates/celaut-proto/protos/` (synced from nodo `dev`
+c2a61f6f, `celaut.proto` sha256 `6e9f198d…`; see `SOURCE`).
 
 A service that is not written in Rust uses the `celaut` command instead (the release binary
 `celaut-linux-<arch>`, see the README): the same pool, with the instances kept in a file
@@ -211,13 +212,14 @@ is), and `tcp`, `udp` or `tor-onion-v3` in `protocols` is an error. A protocol i
 tags only, as the list form of `protocol` / `protocol_stack` in `service.json`. A refusal is exit
 code 1, a node that does not answer is 3.
 
-**The notice before a stop.** A service packed with nodo's packer declares a notice by
-default (`notice_declaration` in `service.json`; `false` turns it off). Before the node stops or
+**The notice before a stop.** A service asks for the notice with `"notice": true` in its
+`service.json`. With no key, or with `false`, the node writes no notice and stops the instance
+at once. Before the node stops or
 hibernates the instance, for its father (`StopService`, `nodo kill`, a hibernation) or at the
 close of the activity window, it writes `STOP <t>` or `HIBERNATE <t>` to `/dev/hvc0`, where `<t>`
 is a unix time in seconds, and stops or hibernates it at `<t>` (15 seconds from the line by
 default), or when the VM ends if that is earlier. **A service that does not read the device
-makes the node wait all of the time at each stop.** So read it, or turn the notice off. A burn
+makes the node wait all of the time at each stop.** So read it, or do not ask for the notice. A burn
 of the node (`nodo burnall`), a lost VM and an instance that is out of balance get no notice:
 they are stopped at once.
 
@@ -387,6 +389,13 @@ instance may use this call.
 
 ## Not done yet
 
+- The schema of a signed content (`schema.rs`, `Signed.Body.context`) follows nodo c2a61f6f: the
+  formal names the whole `.proto` files. Nodo `dev` builds it from the text of the type and of
+  the messages that it reaches (`src/identity/schemas.py`, keys `base`, `class`, `documents`,
+  `language`, `type`), and `Service.schema` has the same form. Until `schema.rs` and the
+  vectors follow it, a signed message of nodo `dev` is not read as one of this type, and
+  `celaut-proto` stays at c2a61f6f: a copy of the newer `celaut.proto` (only its comments
+  changed) breaks the check of the signed vectors.
 - The optional `dev_client` of the Python library (a `Client` on the start).
 - Checking that the id of the service in a package is the hash of its whole Service: the
   blocks are checked one by one, and the node checks the rest.

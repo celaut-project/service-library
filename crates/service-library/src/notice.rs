@@ -1,7 +1,7 @@
 //! The notice: a line that the node writes to a service before it stops or hibernates it
 //! (nodo#645).
 //!
-//! A service that declares `notice_declaration` in its `service.json` has a console at
+//! A service that has `"notice": true` in its `service.json` has a console at
 //! `/dev/hvc0`. Before the node stops or hibernates its instance for its father, or for the
 //! close of the activity window, it writes one line there:
 //!
@@ -154,8 +154,8 @@ pub async fn watch_device(path: impl AsRef<Path>) -> Result<Notices, Error> {
     let path = path.as_ref();
     let fail = |e: io::Error| {
         Error::Notice(format!(
-            "{} cannot be opened: {e}. The service has to declare `notice_declaration` \
-             in its service.json, and the node has to carry it.",
+            "{} cannot be opened: {e}. The service has to ask for the notice with \
+             `\"notice\": true` in its service.json, and the node has to carry it.",
             path.display()
         ))
     };
@@ -454,7 +454,7 @@ mod tests {
     async fn a_missing_device_says_what_the_service_has_to_declare() {
         let error = watch_device("/nonexistent/hvc0").await.unwrap_err();
         assert!(matches!(error, Error::Notice(_)));
-        assert!(error.to_string().contains("notice_declaration"));
+        assert!(error.to_string().contains("\"notice\": true"));
     }
 
     use crate::manager::Limits;

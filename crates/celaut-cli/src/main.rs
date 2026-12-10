@@ -94,7 +94,7 @@ Commands:
   notice    [--device PATH (/dev/hvc0)] [--once] [--shutdown]
                                the notices that the node writes to THIS service before it stops
                                or hibernates it, one JSON per line: {verb, deadline,
-                               remaining_secs}. The service has to declare notice_declaration.
+                               remaining_secs}. The service has \"notice\": true in its service.json.
                                --once ends after the first. --shutdown also stops every
                                instance of the pool within the time of the notice (it ends
                                after the first): {..., stopped, leaked}

@@ -1250,7 +1250,7 @@ async fn notice_with_no_device_says_what_the_service_has_to_declare() {
     assert!(error["error"]
         .as_str()
         .unwrap()
-        .contains("notice_declaration"));
+        .contains("\"notice\": true"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

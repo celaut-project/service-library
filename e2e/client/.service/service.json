@@ -6,6 +6,6 @@
         "at_most": {"mem_limit": 268435456}
     },
     "init": {"entry_path": ["e2e-client"]},
-    "config_declaration": {"path": ["__config__"]},
+    "config_file": true,
     "api": []
 }

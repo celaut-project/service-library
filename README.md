@@ -211,7 +211,10 @@ this commit (`RUSTC_BOOTSTRAP=1 cargo rustdoc -p <crate> --lib -- -Z unstable-op
 
 See the end of `SKILL.md`. Nothing ran on a real node yet: on nodo c2a61f6f, `nodo pack --local`
 of `e2e/` stops in the packer of the node (it writes `Service.Container.config_declaration`,
-which `celaut.proto` 6e9f198d no longer has), before any instance starts.
+which `celaut.proto` 6e9f198d no longer has), before any instance starts. The packer of nodo
+`dev` (8f1902cd) does not write that field. A service that reads `/__config__` asks for the file
+with `"config_file": true` in its `service.json`, as `e2e/client` does now. The e2e was not run
+again on that nodo.
 
 ## Develop
 
