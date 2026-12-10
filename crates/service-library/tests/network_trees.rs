@@ -1,7 +1,7 @@
 //! The tree of protocols of a request, checked against the code of nodo.
 //!
 //! `tests/data/node_slot_trees.json` is made by `tests/data/gen_node_vectors.py` with the
-//! packer of nodo c2a61f6f (`ZipContainerPacker.parseApi` and `_parsed_networks`, which root
+//! packer of nodo 5c66f185 (`ZipContainerPacker.parseApi` and `_parsed_networks`, which root
 //! each tree at `transport_stack.transport_descriptor("tcp")`) and `networks._slot_exposes`.
 //! A request must be the network that the packer builds for the same protocols, so that the
 //! node finds the members whose slot speaks them.
@@ -27,26 +27,21 @@ fn strings(v: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// nodo `transport_stack.same_layer_protocol`.
+/// nodo `transport_stack.same_layer_protocol`: the formals decide, and a protocol with no
+/// formal is the same as no other protocol.
 fn same(a: &Descriptor, b: &Descriptor) -> bool {
-    if !a.formal.is_empty() || !b.formal.is_empty() {
-        return a.formal == b.formal;
-    }
-    let set = |d: &Descriptor| {
-        let mut t = d.tags.clone();
-        t.sort();
-        t.dedup();
-        t
-    };
-    set(a) == set(b)
+    !a.formal.is_empty() && a.formal == b.formal
 }
 
 /// nodo `transport_stack.layer_subset` (the trees here are far below `MAX_PATH_LAYERS`).
+/// A layer of A whose protocol has no formal is ignored, with the layers above it: it asks
+/// for nothing.
 fn subset(a: &[Layer], b: &[Layer]) -> bool {
     let p = |l: &Layer| l.protocol.clone().unwrap_or_default();
     a.iter().all(|x| {
-        b.iter()
-            .any(|y| same(&p(x), &p(y)) && subset(&x.above, &y.above))
+        p(x).formal.is_empty()
+            || b.iter()
+                .any(|y| same(&p(x), &p(y)) && subset(&x.above, &y.above))
     })
 }
 
@@ -90,6 +85,8 @@ fn a_request_reaches_the_slots_that_nodo_finds() {
         assert_eq!(found, strings(&n["exposed_by"]), "{protocols:?}");
         reached += found.len();
     }
-    // Members are found: the tree starts at the transport of the slot, as in nodo.
-    assert_eq!(reached, 3);
+    // The tree starts at the transport of the slot, as in nodo: the slots on tcp are found,
+    // the slot on udp is not. The protocols that the packer writes have tags and no formal,
+    // so nodo ignores them: each request finds both slots on tcp.
+    assert_eq!(reached, 10);
 }

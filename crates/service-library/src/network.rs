@@ -49,7 +49,7 @@ pub fn formal(pairs: &[(&str, &str)]) -> Result<Vec<u8>, Error> {
         .into_bytes())
 }
 
-/// The kinds of a domain: the files of `contract/descriptors/networks/` of nodo c2a61f6f
+/// The kinds of a domain: the files of `contract/descriptors/networks/` of nodo 5c66f185
 /// (`network_domain.KINDS`). A node knows a kind only by the bytes of its formal: the tags
 /// and the prose never decide.
 const ALL_ADDRESSES: &[u8] =
@@ -183,7 +183,9 @@ pub fn domain(tag: &str, pairs: &[(&str, &str)]) -> Result<Policy, Error> {
 /// at the `tcp` transport (its descriptor, with its formal) and the protocols are one path
 /// above it, each with its tags only (`transport_stack.layers_of_stack([transport_descriptor
 /// ("tcp"), *stack])`); no protocol gives no tree. The node answers with the members whose
-/// slot has that tree (`layer_subset`): a slot on `udp` or on onion is not one. A transport
+/// slot has that tree (`layer_subset`): a slot on `udp` or on onion is not one. The layers
+/// above the root have tags and no formal, as the packer writes them, and nodo ignores a
+/// layer with no formal: the tags of `protocols` do not filter the members. A transport
 /// tag (`tcp`, `udp`, `tor-onion-v3`) in `protocols` is refused: the root is always `tcp`.
 /// The node grants the request only if the formal of its domain is the one of a network that
 /// the service declared and every key that the declaration fixed is kept; variables are

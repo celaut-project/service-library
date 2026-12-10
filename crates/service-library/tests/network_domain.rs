@@ -1,7 +1,7 @@
 //! The domain of a network, checked against the code of nodo.
 //!
 //! `tests/data/node_domains.json` is made by `tests/data/gen_node_vectors.py` with
-//! `network_domain.from_service_json` of nodo c2a61f6f, the way its packer builds the
+//! `network_domain.from_service_json` of nodo 5c66f185, the way its packer builds the
 //! `Service.Network.domain` of a service. A member of a network is an instance whose declared
 //! domain is `same_domain` with the request: equal formals and equal values.
 
