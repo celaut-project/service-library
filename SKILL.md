@@ -10,7 +10,7 @@ A service runs on a node. A service that has `"config_file": true` in its `servi
 key the node writes no file, and `NodeConfig::load` returns an error. Use the `service-library`
 crate for all of this (`NodeConfig::load`, `Gateway::new`, `DependencyManager`). The wire
 details come from `celaut.proto` in `crates/celaut-proto/protos/` (synced from nodo `dev`
-c2a61f6f, `celaut.proto` sha256 `6e9f198d…`; see `SOURCE`).
+5c66f185, `celaut.proto` sha256 `628b8fe9…`; see `SOURCE`).
 
 A service that is not written in Rust uses the `celaut` command instead (the release binary
 `celaut-linux-<arch>`, see the README): the same pool, with the instances kept in a file
@@ -389,13 +389,11 @@ instance may use this call.
 
 ## Not done yet
 
-- The schema of a signed content (`schema.rs`, `Signed.Body.context`) follows nodo c2a61f6f: the
-  formal names the whole `.proto` files. Nodo `dev` builds it from the text of the type and of
-  the messages that it reaches (`src/identity/schemas.py`, keys `base`, `class`, `documents`,
-  `language`, `type`), and `Service.schema` has the same form. Until `schema.rs` and the
-  vectors follow it, a signed message of nodo `dev` is not read as one of this type, and
-  `celaut-proto` stays at c2a61f6f: a copy of the newer `celaut.proto` (only its comments
-  changed) breaks the check of the signed vectors.
+- The domain of a network (`network.rs`, `network_domain`) follows nodo c2a61f6f. Nodo `dev`
+  changed the descriptors of the kinds of domain (`celaut-instances` has `grant=` and no
+  `members=`), so a domain that this library builds can differ from the one that `dev`
+  builds. `contract/` and the vectors `node_domains.json` and `node_slot_trees.json` are still
+  from c2a61f6f.
 - The optional `dev_client` of the Python library (a `Client` on the start).
 - Checking that the id of the service in a package is the hash of its whole Service: the
   blocks are checked one by one, and the node checks the rest.

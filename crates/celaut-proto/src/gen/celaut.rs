@@ -147,13 +147,14 @@ pub struct Hash {
 /// forwards a Service keeps all its bytes, also the fields that it does not know.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Service {
-    /// The schema of this message: a requirement. Its formal names the type and the
-    /// source files of the contract that define Service and the messages that it
-    /// contains, with their comments, as documents, by their ids. It also names the
-    /// stone, the document that teaches a reader with no other knowledge to read the
-    /// bytes. Its tags give the full name of the type, for example
-    /// "celaut.Service". A reader reads this field first. It reads the other fields only
-    /// if it knows the formal, or if it reads the formal and decides that the two
+    /// The schema of this message: a requirement. Its formal gives the full name of the
+    /// type. It names, by their ids, the document of the definition of the type (the text
+    /// of Service and of each message that it reaches, with their comments, and no other
+    /// message of the contract), the language of that text and of the encoding of the
+    /// messages, and the stone. The stone is the document that teaches a reader with no
+    /// other knowledge to read the bytes. Its tags also give the full name of the type, for
+    /// example "celaut.Service". A reader reads this field first. It reads the other fields
+    /// only if it knows the formal, or if it reads the formal and decides that the two
     /// schemas agree. Otherwise it does not run the service and gives the formal in the
     /// error. The formal is not empty. A Service that a Dependency holds has its own
     /// schema too.
@@ -854,13 +855,14 @@ pub mod signed {
     /// What the party signed.
     #[derive(Clone, PartialEq, ::prost::Message)]
     pub struct Body {
-        /// The schema of the content. Its formal names the type of the content and the
-        /// source files of the contract that define it and the messages that it
-        /// contains, with their comments, as documents, by their ids. It also names the
-        /// stone. Its tags give the full name of the type, for example "celaut.Peer". A
-        /// reader refuses a context that is not the type that the place needs. It reads
-        /// the content only if it knows the formal, or if it reads the formal and decides
-        /// that the two schemas agree. The formal is not empty.
+        /// The schema of the content. Its formal gives the full name of the type of the
+        /// content. It names, by their ids, the document of the definition of the type (the
+        /// text of the type and of each message that it reaches, with their comments), the
+        /// language of that text and of the encoding of the messages, and the stone. Its
+        /// tags also give the full name of the type, for example "celaut.Peer". A reader
+        /// refuses a context that is not the type that the place needs. It reads the
+        /// content only if it knows the formal, or if it reads the formal and decides that
+        /// the two schemas agree. The formal is not empty.
         #[prost(message, optional, tag = "1")]
         pub context: ::core::option::Option<super::Descriptor>,
         /// The public key of the signer, as the bytes that the scheme defines. This

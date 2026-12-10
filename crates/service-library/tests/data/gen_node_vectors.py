@@ -1,4 +1,11 @@
-"""Generate the test vectors of service-library from the code of nodo c2a61f6f.
+"""Generate the test vectors of service-library from the code of nodo.
+
+``node_bibliography.json``, ``node_chat.json``, ``node_receipts.json`` and ``node_vectors.json``
+are from nodo ``dev`` 5c66f185 (the schema in ``Signed.Body.context`` is the one of
+``schemas.py`` of that commit). ``node_domains.json`` and ``node_slot_trees.json`` are still from
+nodo c2a61f6f: ``dev`` changed the descriptors of the domains of a network, and
+``src/network.rs`` follows the old ones, so a run of this script on ``dev`` gives other files for
+these two.
 
 Run from the nodo checkout, with its interpreter (protobuf below 7):
 

@@ -13,4 +13,5 @@ celaut-project/nodo c2a61f6fa1868f451375adac8b624f9b64da4449 (dev) contract/desc
 celaut-project/nodo c2a61f6fa1868f451375adac8b624f9b64da4449 (dev) contract/descriptors/concepts/ergo-proof-of-work.descriptor sha256 d8a1d9851b2c92b836ae4c837076a9a31e0ed2e51f5d2f50985005ddb3423399
 celaut-project/nodo c2a61f6fa1868f451375adac8b624f9b64da4449 (dev) contract/descriptors/concepts/bitcoin-proof-of-work.descriptor sha256 d9c5d389cdf4495f69ceb613f6bfbac4ae75178741f63151149dbfd00778e03c
 celaut-project/nodo c2a61f6fa1868f451375adac8b624f9b64da4449 (dev) contract/descriptors/protocols/address/tcp.descriptor sha256 72233ef683532f2ba5cf2eb1bc35fe36e0c4e810336c480175d926998c3a1222
-The schema of a signed content (src/schema.rs, nodo src/identity/schemas.py) also reads contract/celaut.proto and contract/buffer.proto: they are the files of crates/celaut-proto/protos (see SOURCE there).
+celaut-project/nodo 5c66f1859c647abcb344d5fd316443a87c08fe64 (dev) contract/descriptors/documents/stone.descriptor sha256 ddbb73f1ffb52d3aaa0cfcb6416604af58cfd14bf1c4e62d97b820c4baab3367
+The schema of a signed content (src/schema.rs, nodo src/identity/schemas.py) is built from the text of the types in contract/celaut.proto and the files that it imports: they are the files of crates/celaut-proto/protos (see SOURCE there). Its line base is the id of the stone, the document above.
