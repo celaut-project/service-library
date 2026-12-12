@@ -5,7 +5,7 @@
 //! `node_vectors.rs` checks more statements, from the same code, through the bytes of the
 //! protobuf.
 //!
-//! `HASHES` are the hashes of the movements of `vector_movements` by nodo c2a61f6f
+//! `HASHES` are the hashes of the movements of `vector_movements` by nodo dd19a1e4
 //! (`ledger.message_hash` of the same `BalanceMovement`, the kind with only the formal of its
 //! file). A statement is a `Signed` (`statement_signature.py`).
 
@@ -29,10 +29,10 @@ const CHILD: &str = "407e5db0b61e39e7eeeef075270dbf0d1f60f8cb6f9a56493fca5a6f464
 const ACCOUNT: &str = "707f5710da5b6e024393aa806427f0331905f9fc894d205a365c0b79bf3fc481";
 const GENESIS: &str = "4e3977840f3f19220cb66feb8cde682426b9a59759d5bf3f5136b8e9b712774a";
 const HASHES: [&str; 4] = [
-    "bacaff58750df513f44924c38f5d88f9031f4587b3f58d94c0a29f6d33f6c163",
-    "6d165438407c5a02b0df264c2bbf2e7b63f3093250195b6d76754a1bf6be686f",
-    "3598d35d0a071fff335739c7f9e419e517856e0b17d46f8c58b824510bcbf5e6",
-    "bc595cedc4bfb18f748973775cfbd99c6412051c7545123bafdba7e70de59cb8",
+    "de26ccf58324a7f4be64ee33793518e654b85ec695748ffa9756f1d0ec39f984",
+    "c938e8b62d7cedafb855925e9461bc12f21a38ed9b22d5fa706bbcf02967c51b",
+    "8b3e29bdb4e9e531ae6b6d1cae857793b0e71868d3b6529b4d4ed913f38631b1",
+    "965f0ecad7b8a0be87a78797cd57afeca37ddf4c826589dc46f0e01c3c172e7f",
 ];
 const NOW: i64 = 1700001001;
 

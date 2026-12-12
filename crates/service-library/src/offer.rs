@@ -286,7 +286,7 @@ mod tests {
     }
 
     /// `terms.launch_load({"cpu": 250000, "mem": 500000, "disk": 0, "gpu": 3})` of nodo
-    /// c2a61f6f: the SHA-256 of the bytes of the `Policy`, and the length of its value.
+    /// dd19a1e4: the SHA-256 of the bytes of the `Policy`, and the length of its value.
     #[test]
     fn the_promise_launch_load_is_the_one_of_nodo() {
         let policy = launch_load(&[("cpu", 250_000), ("mem", 500_000), ("disk", 0), ("gpu", 3)]);
@@ -296,7 +296,7 @@ mod tests {
                 &ring::digest::SHA256,
                 &policy.encode_to_vec()
             )),
-            "35c9600a950e2e07898c3b1dcec5ebc7c507356c30d993c49f6cb58cb4bdbeb8"
+            "d8c9f43f3a2edfa8fc3c0cab8f025f0084dc28be7f15215685fad8d6414f4944"
         );
         let load = launch_scarcity(&EstimatedCost {
             promises: vec![policy],

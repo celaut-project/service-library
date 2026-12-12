@@ -49,7 +49,7 @@ pub fn formal(pairs: &[(&str, &str)]) -> Result<Vec<u8>, Error> {
         .into_bytes())
 }
 
-/// The kinds of a domain: the files of `contract/descriptors/networks/` of nodo 5c66f185
+/// The kinds of a domain: the files of `contract/descriptors/networks/` of nodo dd19a1e4
 /// (`network_domain.KINDS`). A node knows a kind only by the bytes of its formal: the tags
 /// and the prose never decide.
 const ALL_ADDRESSES: &[u8] =

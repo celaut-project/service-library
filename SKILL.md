@@ -10,7 +10,7 @@ A service runs on a node. A service that has `"config_file": true` in its `servi
 key the node writes no file, and `NodeConfig::load` returns an error. Use the `service-library`
 crate for all of this (`NodeConfig::load`, `Gateway::new`, `DependencyManager`). The wire
 details come from `celaut.proto` in `crates/celaut-proto/protos/` (synced from nodo `dev`
-5c66f185; see `contract.lock`).
+dd19a1e4; see `contract.lock`).
 
 A service that is not written in Rust uses the `celaut` command instead (the release binary
 `celaut-linux-<arch>`, see the README): the same pool, with the instances kept in a file

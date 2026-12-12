@@ -895,7 +895,7 @@ mod tests {
     //! (nodo#593) that the receipts of nodo c2a61f6f keep: the name of an execution, the
     //! environment variables and the chains. The receipts are signed here with the key
     //! `000102..1f` (`crate::signing::seal`).
-    //! The signed receipts of nodo c2a61f6f (`tests/data/node_receipts.json`) are read in
+    //! The signed receipts of nodo dd19a1e4 (`tests/data/node_receipts.json`) are read in
     //! `tests/node_vectors.rs`.
 
     use super::*;

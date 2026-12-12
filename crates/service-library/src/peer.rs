@@ -119,7 +119,7 @@ mod tests {
         assert_eq!(verify(&changed), Err(PeerFault::Unsigned));
     }
 
-    /// `tests/data/nodo_signed_peer.json`: `Peer { ts, uri }` signed by nodo 5c66f185 with
+    /// `tests/data/nodo_signed_peer.json`: `Peer { ts, uri }` signed by nodo dd19a1e4 with
     /// `signed.wrap_with` and the key of the seed `000102..1f` (run from the nodo checkout,
     /// protobuf < 7, `MAIN_DIR` away from the node): `seed`, `content` and `signed` in hex.
     #[test]

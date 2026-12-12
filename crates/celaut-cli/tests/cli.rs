@@ -496,7 +496,7 @@ where
     }
 }
 
-/// The entries of `node_chat.json`, made by nodo c2a61f6f (`chat_entries`).
+/// The entries of `node_chat.json`, made by nodo dd19a1e4 (`chat_entries`).
 fn nodo_chat() -> Value {
     serde_json::from_str(include_str!(
         "../../service-library/tests/data/node_chat.json"

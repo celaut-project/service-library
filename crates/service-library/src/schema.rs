@@ -4,7 +4,8 @@
 //! source of that type and of each type that it reaches, with their comments, and nothing
 //! else of the files. A formal has no newline in a value, so the text is a document, and the
 //! formal names it by its id (`documents`). The other lines are `base` (the id of the stone),
-//! `class`, `language` (the ids of the documents of the language) and `type`.
+//! `class` (the id of the class descriptor of a schema), `language` (the ids of the documents
+//! of the language) and `type`.
 //!
 //! The text is built from the bytes of the files of `celaut-proto/protos` and the documents
 //! in `contract/` of this crate (see `contract.lock`), as nodo builds it, so a change to a
@@ -49,6 +50,10 @@ const ED25519: &[u8] =
 /// `contract/descriptors/documents/stone.descriptor`: the document that teaches a reader, from
 /// the laws of the universe only, all that it needs to read the other bytes (`schemas.base`).
 const STONE: &[u8] = include_bytes!("../contract/descriptors/documents/stone.descriptor");
+
+/// `contract/descriptors/classes/schema.descriptor`: the class descriptor of a schema. Its id
+/// is the value of the line `class` (`descriptor_file.class_id("schema")`).
+const SCHEMA_CLASS: &[u8] = include_bytes!("../contract/descriptors/classes/schema.descriptor");
 
 const MARKER: &[u8] = b"\n=== formal\n";
 
@@ -236,6 +241,13 @@ fn language() -> &'static str {
 fn base() -> &'static str {
     static BASE: OnceLock<String> = OnceLock::new();
     BASE.get_or_init(|| formal_id(&parse(STONE).expect("the stone is a descriptor file").formal))
+}
+
+/// The value of the line `class`: the id of the class descriptor of a schema
+/// (`descriptor_file.class_id("schema")`).
+fn class() -> &'static str {
+    static CLASS: OnceLock<String> = OnceLock::new();
+    CLASS.get_or_init(|| formal_id(&parse(SCHEMA_CLASS).expect("a class descriptor file").formal))
 }
 
 /// A character of the pattern `\w` of Python.
@@ -503,7 +515,7 @@ pub fn formal(type_name: &str) -> Option<Vec<u8>> {
         let documents = ids.join(",");
         let pairs = BTreeMap::from([
             ("base", base()),
-            ("class", "schema"),
+            ("class", class()),
             ("documents", documents.as_str()),
             ("language", language()),
             ("type", type_name),
@@ -556,9 +568,9 @@ mod tests {
         hex::encode(ring::digest::digest(&ring::digest::SHA256, data))
     }
 
-    /// The formal of the schema of `celaut.Peer`, as nodo `dev` 5c66f185 prints it
+    /// The formal of the schema of `celaut.Peer`, as nodo `dev` dd19a1e4 prints it
     /// (`schemas.schema("celaut.Peer").formal`).
-    const PEER: &str = "base=0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:e87dfc518596a949795946ee8af1733921131a55d8f9e18361639e92187e74dd\nclass=schema\ndocuments=0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:bc59a8cf0fe6eee936665e463cc88df6c5520f7c6f2b156d97db7f1194b774f4\nlanguage=0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:592ccf98c3898ffbb98816f77b229be43827296abdfee445900cdbb1312463a9,0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:5f25c490fc14d29f6b59b94fcbb4f1e03a4f25468c8b8257d122410bc38015d9\ntype=celaut.Peer";
+    const PEER: &str = "base=0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:e87dfc518596a949795946ee8af1733921131a55d8f9e18361639e92187e74dd\nclass=0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:56628da5ea6540504378d9adfaa44de9916fecdfa0435ec1d1d8467220a6c99b\ndocuments=0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:520cc1521ab6e49e5c50a040023ae19dc29916487adef7a3b402c79b99b32f2f\nlanguage=0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:592ccf98c3898ffbb98816f77b229be43827296abdfee445900cdbb1312463a9,0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:5f25c490fc14d29f6b59b94fcbb4f1e03a4f25468c8b8257d122410bc38015d9\ntype=celaut.Peer";
 
     #[test]
     fn the_schema_of_peer_is_the_one_of_nodo() {
@@ -570,46 +582,46 @@ mod tests {
         assert!(!is_schema_of(None, "celaut.Peer"));
     }
 
-    /// The SHA-256 of `schemas._formal(type_name)` of nodo `dev` 5c66f185, for each type that
+    /// The SHA-256 of `schemas._formal(type_name)` of nodo `dev` dd19a1e4, for each type that
     /// a signed content has here, and for `celaut.Service`.
     #[test]
     fn the_schemas_are_the_ones_of_nodo() {
         for (type_name, digest) in [
             (
                 "celaut.Peer",
-                "0e17cea984bfce0a420ac8965f6ce5e6b85cf5fc90c42e3951b910f91da0538b",
+                "84aaea4fefbea468d66ef241c4626943d14f96d1bcc51237f1b040a009ee727c",
             ),
             (
                 "celaut.EstimatedCost",
-                "b02ee1e539df7e259e14960bf81a31a89d4601adb399f0f29ac510a46ad3d428",
+                "286754697f0830bc2917868c070a59ce6692f7664b64f175adf8c2eea273bf71",
             ),
             (
                 "celaut.BalanceStatement",
-                "af25958f642e25e561b060f11bc652d833052765ec5869360cf3c159eb76dba1",
+                "9393b9728d2d4dbd8212fdd2c69c306da28ff396daa99ae185ffaf78d90985ca",
             ),
             (
                 "celaut.ReputationProof",
-                "4e70a01b1d5051a68d97fd36815751b3624c55fa9ea32eb1ede108d46f3864a3",
+                "f37618cd9d23ac53095a97349d765853d97cddb606d3a21a8787f3bbb0426b42",
             ),
             (
                 "celaut.StartReceipt",
-                "d2d1135fc048f94c7486304df5dfbbada733a8acaa8f9b5db480fac24fed5579",
+                "92e6f9e5608fb8bf0edcc2da23fbb3a1b6582a83e9445af7c1c9de2c241384d0",
             ),
             (
                 "celaut.TunnelCheckpoint",
-                "eead7d7d8c4d005620cfa94997815f915ff29a1f2ee9438729bc16474ecb366b",
+                "b8aa9532dbc5d8a425302686dadf1ddd4546629a48b809ebc853253b563d19b8",
             ),
             (
                 "celaut.observe.ObserveCheckpoint",
-                "2304c70954adb1f9beb59037a302b59aeffeb314a9c943eefa6fd6d06421618a",
+                "3e61e7d87c2a99c102a482a90e7c62aba7216a88e8e933d7feaffb9f3f179e06",
             ),
             (
                 "celaut.chat.ChatEntry",
-                "c7618bc629ef03616ecfe06d87c81aec55719b8e0f51e887374e1239f9b576c4",
+                "c7fe68368e5a1c1057646fcbacc01ccde1c22120c363f8437bd5e4d9668d92a4",
             ),
             (
                 "celaut.Service",
-                "4234f7acdc188198acb395cb0b3686d9ada1822160121b1bf374c167b38dea43",
+                "688747c035c6bbba72f2a2f685d38d6771f5af663e92779459f5fdc904d7327a",
             ),
         ] {
             assert_eq!(sha256(&formal(type_name).unwrap()), digest, "{type_name}");
@@ -625,16 +637,16 @@ mod tests {
                 "celaut.Peer",
                 vec![(
                     "celaut.proto",
-                    18507,
-                    "01291f469ef5fef500f5daf0ca2eeaa6ec5e292345e7dbc6d375354c2221a259",
+                    19327,
+                    "c9be35007d9b47656721b625ab4b1e814de138a90a40678a3982f126eef291da",
                 )],
             ),
             (
                 "celaut.Service",
                 vec![(
                     "celaut.proto",
-                    34131,
-                    "6a5989cfc30bee730c356acb549530eea4cd96093bce85cb5f1f70b5137e52e9",
+                    35000,
+                    "ca805409490d62fcb12bece167d5650d2cee632b3867445cc93d46674a28e0a5",
                 )],
             ),
             (

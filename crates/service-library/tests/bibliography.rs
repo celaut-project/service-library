@@ -2,7 +2,7 @@
 //! by the writer (REASON 2.9; the owner applies to these messages the rule of a Peer, nodo#702).
 //!
 //! `tests/data/node_bibliography.json` is made by `tests/data/gen_node_vectors.py`
-//! (`bibliography_forms`) with nodo c2a61f6f. Each message is in three forms:
+//! (`bibliography_forms`) with nodo dd19a1e4. Each message is in three forms:
 //! - `complete`: `signed.wrap_with`, with the whole bibliography of `signed.body_for`;
 //! - `omitted`: the same body with no bibliography, signed by the writer: it verifies, and its
 //!   hash is the hash of that other body;

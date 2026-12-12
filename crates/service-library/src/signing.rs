@@ -36,8 +36,8 @@ pub fn sign(seed: &[u8; 32], text: &str) -> Result<(String, String), String> {
 }
 
 /// The formal of the signature scheme of nodo: the bytes after `=== formal` of
-/// `contract/descriptors/signatures/schemes/ed25519.descriptor` (nodo c2a61f6f).
-pub const SCHEME_FORMAL: &str = "algorithm=eddsa\nclass=signature-scheme\ncontext=none\ncurve=edwards25519\nmessage=as-given\nname=ed25519\nprehash=none\nprivate_key_bytes=32\npublic_key_bytes=32\npublic_key_encoding=hex-lowercase\nsignature_bytes=64\nsignature_encoding=hex-lowercase\nsignature_layout=R||S\nspec=RFC8032\nvariant=pure\nverification=RFC8032-5.1.7";
+/// `contract/descriptors/signatures/schemes/ed25519.descriptor` (nodo dd19a1e4).
+pub const SCHEME_FORMAL: &str = "algorithm=eddsa\nclass=0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8:121c3e44a07cef79838e8b6282c385d2474dae7238022e9eff63f6f2e419db9d\ncontext=none\ncurve=edwards25519\nmessage=as-given\nname=ed25519\nprehash=none\nprivate_key_bytes=32\npublic_key_bytes=32\npublic_key_encoding=hex-lowercase\nsignature_bytes=64\nsignature_encoding=hex-lowercase\nsignature_layout=R||S\nspec=RFC8032\nvariant=pure\nverification=RFC8032-5.1.7";
 
 /// A `Signed` that verifies: the signer (64 lowercase hex digits) and its body.
 #[derive(Debug, Clone, PartialEq)]

@@ -16,6 +16,19 @@
 /// the formal that names it. The formal of a document is the bytes of the document, and it
 /// names no descriptor. The id of a descriptor is the digest of its formal, with the
 /// algorithm of the type of the id. The tags and the prose are not a part of the id.
+///
+/// The formal of a descriptor that is not a document is lines of key=value, in the form
+/// that the stone teaches. Its line class gives the id of a class descriptor: the formal
+/// names it, as it names other descriptors. A class descriptor gives the places of this
+/// contract where a descriptor of its class is valid. It also gives what each line of a
+/// formal of its class means. It has no line class, as a document. Its formal has a line
+/// name, a line place, and a line line.<key> for each line <key> of a formal of the
+/// class. The line place gives the fields that hold a descriptor of the class. If no
+/// field holds one, the line place says so, and says what uses a descriptor of the
+/// class. The value of a line line.<key> starts with "must:" if each formal of the class
+/// has the line <key>. It starts with "can:" if a formal can have no such line. Then it
+/// says what the value of the line <key> means. A formal can have a line whose key its
+/// class descriptor does not give: the value of that line says what it means.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Descriptor {
     /// Names, for a reader.
@@ -522,9 +535,6 @@ pub mod service {
 /// example TLS by ALPN, or gRPC by the path of the service). The formal of each child
 /// includes the value by which its parent selects it.
 ///
-/// For example, the gRPC layer of a node has these children: the bee-rpc layer, with the
-/// layer celaut-gateway over it, and the gRPC services of optional protocols.
-///
 /// By default, a party compares two layers by the exact bytes of their formal. A
 /// published layer never changes. A new version of a protocol, or a variant of it, is a
 /// new formal: a node announces it as a sibling of the old one, and keeps the old one
@@ -634,9 +644,7 @@ pub struct Configuration {
 /// does not give it.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ConfigurationFile {
-    /// The gateway of the node, as the instance can reach it. The instance asks the
-    /// gateway for the Peer of the node (GetPeerInfo) to learn its rates, its conditions
-    /// and its promises.
+    /// The gateway of the node, as the instance can reach it.
     #[prost(message, optional, tag = "1")]
     pub gateway: ::core::option::Option<Instance>,
     /// The Configuration of the start.
@@ -930,11 +938,9 @@ pub struct Peer {
     /// ts is more than the ts of the last Peer that it accepted from the same signer.
     #[prost(uint64, tag = "1")]
     pub ts: u64,
-    /// Where the node is.
     /// All the addresses of the node.
     #[prost(message, repeated, tag = "2")]
     pub uri: ::prost::alloc::vec::Vec<Uri>,
-    /// What the node charges, and what it limits.
     /// The payment contracts that the node accepts, and the value of each in MU. They are
     /// the same for all the addresses. No two entries have the same contract (the same
     /// ledger, the same protocol and the same xattrs): a sender writes one entry for each
@@ -950,7 +956,6 @@ pub struct Peer {
     /// instance), or as their formal says.
     #[prost(message, repeated, tag = "5")]
     pub limits: ::prost::alloc::vec::Vec<Limit>,
-    /// What the node can run.
     /// The maximum resources that the node supports, one entry for each architecture
     /// that it runs. If the list is not empty, the node does not run an architecture
     /// that is not in it. If the list is empty, the node gives no data about its
@@ -969,16 +974,16 @@ pub struct Peer {
     /// a reader does not read a device architecture as a main architecture.
     #[prost(message, repeated, tag = "7")]
     pub devices: ::prost::alloc::vec::Vec<ArchitectureResources>,
-    /// How the node behaves. The two lists have the meaning of the lists of
-    /// EstimatedCost, but here they are announcements: they say what the node does now.
-    /// The lists of the offer are the authority for one instance.
-    /// The conditions of the node: a list of Policy in an announcement. For example: the
-    /// hours in which it takes new work, or how its price changes when a resource is
-    /// scarce.
+    /// The conditions of the node: a list of Policy in an announcement. It has the meaning
+    /// of EstimatedCost.conditions, but here it says what the node does now: the offer is
+    /// the authority for one instance. For example: the hours in which it takes new work,
+    /// or how its price changes when a resource is scarce.
     #[prost(message, repeated, tag = "8")]
     pub conditions: ::prost::alloc::vec::Vec<Policy>,
-    /// The promises of the node: a list of Policy in an announcement. For example: the
-    /// maximum scarcity multiplier, or a notice period before a stop.
+    /// The promises of the node: a list of Policy in an announcement. It has the meaning
+    /// of EstimatedCost.promises, but here it says what the node does now: the offer is
+    /// the authority for one instance. For example: the maximum scarcity multiplier, or a
+    /// notice period before a stop.
     #[prost(message, repeated, tag = "9")]
     pub promises: ::prost::alloc::vec::Vec<Policy>,
 }
@@ -1062,8 +1067,7 @@ pub struct EstimatedCost {
 ///
 /// The node keeps a reference while its instance lives, and after the start ended as long
 /// as it keeps the movement that pays the start (see BalanceStatement.retention_days).
-/// The movement that pays the start carries the reference in its kind. A caller can then
-/// tell which request caused each start that it paid for.
+/// The movement that pays the start carries the reference in its kind.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct StartReference {
     /// From 1 to 64 bytes. The node refuses a longer reference.
@@ -1222,8 +1226,8 @@ pub struct ModifyServiceSystemResourcesInput {
     /// False: the node wakes it. Absent: the state does not change. A request can set
     /// the resources and the state together: the node applies the resources first. A
     /// request that asks for the state that the instance has already is not an error.
-    /// A node that cannot hibernate the instance refuses, and gives the reason. See "The
-    /// life of an instance".
+    /// A node that cannot hibernate the instance refuses, and gives the reason. See
+    /// InstanceState.
     #[prost(bool, optional, tag = "4")]
     pub hibernated: ::core::option::Option<bool>,
 }
@@ -1295,6 +1299,53 @@ pub struct AttachedDevice {
 }
 /// The state of an instance now: the answer of GetMetrics and of
 /// ModifyServiceSystemResources.
+///
+/// An instance is a process that the node runs on the container of a service. It has
+/// two states, and no other: it runs (there is a process), or it is hibernated (there
+/// is no process). Other ways to stop and continue are not new states: they are
+/// policies of hibernation, with their own causes and costs.
+///
+/// A hibernated instance keeps its identity: its token, its addresses and ports, its
+/// account and its balance. It also keeps its state: the filesystem of its container
+/// as the process left it. It has no process, and the node reserves none of its
+/// resources. Its resources keep their values: they are what the node gives to the
+/// instance when it wakes. Where the node keeps the state is its own decision.
+///
+/// A hibernated instance has no devices: the node detaches all of them. Before the node
+/// detaches a device by its own decision (a hibernation or a stop that the instance did
+/// not ask for), it gives the notice that the settings of the device ask for. When the
+/// instance wakes, the node attaches again the entries of Container.devices that it
+/// attaches at the start, with the resources that they had. They can be other devices,
+/// with new ids, but not for an entry where the caller selected a device
+/// (Configuration.policies): the node gives that same device again, or the instance
+/// stays hibernated and the answer says why. The node does not attach again a device of
+/// an entry with a setting to attach on request: the new process asks for it.
+///
+/// If a device fails or the node loses it, the node detaches it and stops its charge.
+/// InstanceState no longer shows it. The instance can ask for the entry again
+/// (DeviceChange.Attach).
+///
+/// To wake an instance is to start a new process on the state that the node kept. By
+/// default, the new process starts from the entrypoint of the service. A service that
+/// needs another way to continue declares it with a policy in Container.Init. A node
+/// that does not know that policy refuses the service. The node places the instance
+/// again: it checks its capacity and the benchmarks of the service. If it cannot, the
+/// instance stays hibernated, and the answer says why. A wake starts a new process, so
+/// it has a StartReceipt. The statement of the account of the instance gives it
+/// (BalanceStatement.receipts), also for a wake that no caller asked for.
+///
+/// An instance hibernates when its parent asks (ModifyServiceSystemResources), when its
+/// balance cannot pay the next maintenance period, or when a condition of the offer
+/// that the caller accepted says so (EstimatedCost.conditions). It wakes when its parent
+/// asks, when a deposit pays a maintenance period, or when a condition of the offer or a
+/// policy of the service says so. A node that cannot hibernate an instance refuses the
+/// request and gives the reason.
+///
+/// The node charges a hibernated instance for the state that it keeps, at a Rate of
+/// Peer.rates. The formal of that rate defines the base of the charge, for example the
+/// size of the kept state. How long the node keeps a hibernated instance that cannot
+/// pay is a promise of the offer (EstimatedCost.promises). With no such promise, the
+/// caller assumes none: the node can stop the instance.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct InstanceState {
     /// The resources of the instance now, as a list of Quantity with only formals of
@@ -1308,8 +1359,7 @@ pub struct InstanceState {
     /// the start. Empty if the instance has none.
     #[prost(message, repeated, tag = "3")]
     pub devices: ::prost::alloc::vec::Vec<AttachedDevice>,
-    /// True if the instance is hibernated now: it has no process (see "The life of an
-    /// instance").
+    /// True if the instance is hibernated now: it has no process (see InstanceState).
     #[prost(bool, tag = "4")]
     pub hibernated: bool,
     /// The addresses of the instance now. They can change when the node places the
@@ -1452,25 +1502,21 @@ pub struct BalanceStatement {
     /// signs it again for its own caller.
     #[prost(bool, tag = "2")]
     pub relayed: bool,
-    /// Which account.
     /// The account_ref of the account (see Names).
     #[prost(message, optional, tag = "3")]
     pub account_ref: ::core::option::Option<Hash>,
     /// In the answer to a read with instance_ref: the service of the instance that the
-    /// statement is about, as its content hash. The caller can then know which service
-    /// each descendant runs. Absent when the node does not know it, and in the answer to
-    /// a read without instance_ref.
+    /// statement is about, as its content hash. Absent when the node does not know it,
+    /// and in the answer to a read without instance_ref.
     #[prost(message, optional, tag = "4")]
     pub service_id: ::core::option::Option<Hash>,
     /// In the answer to a read with instance_ref: the instance_ref of the request. The
-    /// node signs that the statement is the account of that descendant, so it cannot say
-    /// later that the statement was of another account. A reader refuses an answer to a
-    /// read with instance_ref that does not have the same instance_ref. A node that
-    /// relays sets the instance_ref that its own caller asked for. Absent in the answer
-    /// to a read without instance_ref.
+    /// node signs that the statement is the account of that descendant. A reader refuses
+    /// an answer to a read with instance_ref that does not have the same instance_ref. A
+    /// node that relays sets the instance_ref that its own caller asked for. Absent in
+    /// the answer to a read without instance_ref.
     #[prost(message, optional, tag = "5")]
     pub instance_ref: ::core::option::Option<Hash>,
-    /// The range that the request asked for.
     /// The first movement that the request asked for. 0 means none given.
     #[prost(uint64, tag = "6")]
     pub from_seq: u64,
@@ -1484,7 +1530,6 @@ pub struct BalanceStatement {
     /// again from the last seq it received.
     #[prost(message, repeated, tag = "8")]
     pub movements: ::prost::alloc::vec::Vec<BalanceMovement>,
-    /// The state of the account.
     /// The balance of the account at the head, in MU.
     #[prost(message, optional, tag = "9")]
     pub balance: ::core::option::Option<Amount>,

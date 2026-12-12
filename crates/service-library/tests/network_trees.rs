@@ -1,7 +1,7 @@
 //! The tree of protocols of a request, checked against the code of nodo.
 //!
 //! `tests/data/node_slot_trees.json` is made by `tests/data/gen_node_vectors.py` with the
-//! packer of nodo 5c66f185 (`ZipContainerPacker.parseApi` and `_parsed_networks`, which root
+//! packer of nodo dd19a1e4 (`ZipContainerPacker.parseApi` and `_parsed_networks`, which root
 //! each tree at `transport_stack.transport_descriptor("tcp")`) and `networks._slot_exposes`.
 //! A request must be the network that the packer builds for the same protocols, so that the
 //! node finds the members whose slot speaks them.

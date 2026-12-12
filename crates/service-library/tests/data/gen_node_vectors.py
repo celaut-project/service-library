@@ -1,6 +1,6 @@
 """Generate the test vectors of service-library from the code of nodo.
 
-All the vectors are from nodo ``dev`` 5c66f185, the commit of ``contract.lock`` (the schema in
+All the vectors are from nodo ``dev`` dd19a1e4, the commit of ``contract.lock`` (the schema in
 ``Signed.Body.context`` is the one of ``schemas.py`` of that commit, and the domains are the
 kinds of ``contract/descriptors/networks/`` of that commit). When the pin moves, run this script
 again and copy the six files.
