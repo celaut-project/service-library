@@ -134,8 +134,24 @@ mod tests {
         assert_eq!(signer, signing::sign(&seed, "").unwrap().0);
         assert_eq!(read.encode_to_vec(), bytes("content"));
 
-        let here = signing::seal(&seed, Peer::TYPE, bytes("content")).unwrap();
+        // Nodo writes the descriptors of the classes that its formals name (the schema and
+        // the scheme) in the bibliography of the body. This library does not hold them: the
+        // bibliography of nodo is given, and the same body gives the same bytes.
+        let nodo_body = Body::decode(signed.body.as_slice()).unwrap();
+        assert!(!nodo_body.bibliography.is_empty());
+        let body = signing::body_with_bibliography(
+            &seed,
+            Peer::TYPE,
+            bytes("content"),
+            nodo_body.bibliography,
+        )
+        .unwrap();
+        let here = signing::sign_body(&seed, body.encode_to_vec()).unwrap();
         assert_eq!(here.encode_to_vec(), bytes("signed"));
-        assert_eq!(sign_with_seed(&read, &seed).unwrap(), signed);
+
+        // A seal with no bibliography is another body that verifies, and it is read the same.
+        let bare = sign_with_seed(&read, &seed).unwrap();
+        assert_ne!(bare, signed);
+        assert_eq!(verify(&bare).unwrap(), (signer, read));
     }
 }
