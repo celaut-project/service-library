@@ -2,7 +2,7 @@
 # Nodo is the only source. Do not edit the copies by hand: run scripts/sync_contract.py.
 # To move to a new commit of nodo: python3 scripts/sync_contract.py sync --commit <40 hex digits>
 nodo   = celaut-project/nodo
-commit = dd19a1e45ce0b35487351cbf9deef4163e6375c6
+commit = 688238228fd0ec3feed7b48b80d2b6284be4c0c9
 
 # The text of the types. The schema of a signed content (src/schema.rs) is built
 # from these files and the files that they import.
