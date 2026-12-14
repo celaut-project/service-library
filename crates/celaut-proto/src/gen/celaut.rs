@@ -1415,6 +1415,12 @@ pub struct Payment {
     /// The amount, in MU of the node that receives the payment.
     #[prost(message, optional, tag = "3")]
     pub amount: ::core::option::Option<Amount>,
+    /// The values of this payment that the payer sends. The formal of the protocol of
+    /// `contract` defines the keys: what they mean, how they are encoded and which of
+    /// them are required. A node that finds a key that the formal does not define
+    /// refuses the payment.
+    #[prost(message, repeated, tag = "4")]
+    pub xattrs: ::prost::alloc::vec::Vec<BytesKeyValue>,
 }
 /// The request of GetBalanceStatement. The caller asks for a range of movements by their
 /// seq, and nothing about the range changes what the node has already signed: a movement
